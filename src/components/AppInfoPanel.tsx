@@ -4,6 +4,7 @@ import { checkForAppUpdate, isUpdateCheckSupported, type UpdateCheckResult } fro
 import { exportFullConfig, importFullConfig, printFullConfigReport } from '../utils/fullConfigExport';
 import { Button } from '@/components/ui/button';
 import { useRenderBackend } from '../utils/renderBackend';
+import { AI_PRECISION_LABEL, type AiPrecision } from '../modbus/aiPrecision';
 
 // Installed version of every dependency, injected at build time from
 // node_modules (see vite.config.ts). Keeping the versions out of this file is
@@ -55,6 +56,7 @@ export function AppInfoPanel({
   open,
   onClose,
   connected = false,
+  aiPrecision = null,
   isSaving = false,
   scriptRunning = false,
 }: {
@@ -63,6 +65,8 @@ export function AppInfoPanel({
   // Applying an update reloads the page, which would drop the port and stop the
   // measurement — so while a device is connected there is nothing to check for.
   connected?: boolean;
+  /** AI register map of the current connection; null while disconnected. */
+  aiPrecision?: AiPrecision | null;
   isSaving?: boolean;
   scriptRunning?: boolean;
 }) {
@@ -144,6 +148,14 @@ export function AppInfoPanel({
                 >
                   GitHub
                 </a>
+              </dd>
+            </div>
+            {/* Decided by the connect-time probe, so there is nothing to show
+                until a device is connected. */}
+            <div className="flex justify-between gap-2">
+              <dt className="shrink-0 text-slate-500 dark:text-slate-400">AI Precision</dt>
+              <dd translate="no" className="truncate font-mono">
+                {aiPrecision ? AI_PRECISION_LABEL[aiPrecision] : '-'}
               </dd>
             </div>
             {/* The only place the chart backend is shown (the per-chart badge was

@@ -97,7 +97,10 @@ export function formatTsvRow(
   let p = 0;
 
   parts[p++] = formatTimestamp(timestamp);
-  for (let i = 0; i < aiRaw.length; i++) parts[p++] = aiRaw[i].toString();
+  // formatFloat32: an i16t count is an integer and prints exactly as
+  // toString() did; an f32t value prints its shortest exact decimal instead of
+  // the float32-as-double noise (1.100000023841858).
+  for (let i = 0; i < aiRaw.length; i++) parts[p++] = formatFloat32(aiRaw[i]);
   for (let i = 0; i < aiPhysical.length; i++) parts[p++] = formatTrimmed(aiPhysical[i], physicalPrecision);
   for (let i = 0; i < aiVoltage.length; i++) parts[p++] = formatTrimmed(aiVoltage[i], physicalPrecision);
   for (let i = 0; i < aoRaw.length; i++) parts[p++] = aoRaw[i].toString();

@@ -148,9 +148,13 @@ USBパケット遅延・詰まりによる通信エラーを防ぐため、**Mod
 - ループを回す条件は「**直前の転送中に**新しい変更が来たこと」だけにすること。失敗した書込みは値が「変更済み」のまま残るため、これを条件にすると死んだデバイスへ延々と再送する
 - `pollOnce` 末尾の `doAoWriteAsync()` は**取りこぼしの拾い直し**（リトライ制限に当たっていた変更）であって主経路ではない
 
-### 精度モード（固定・Normal(i16t) のみ）
-- 線上のレジスタマップは **Normal(i16t) の1通りだけ**。ユーザーが選ぶものではない
-- 接続ステータスには `i16t` を出す（`App.tsx` の `PRECISION_LABEL` 定数、値は常に `'i16t'`）
+### AI レジスタマップ（接続時に自動判定・`src/modbus/aiPrecision.ts`）
+- 2通り: **`i16t`**（Input Registers `AI_START_REGISTER`=0 から int16 × 16ch。全デバイス）と **`f32t`**（`AI_FLOAT_START_REGISTER`=5000 から float32 ABCD × 16ch＝32 レジスタ。対応ファームのみ）。**ユーザーが選ぶものではない**
+- 判定は `App.tsx` の `probeFloatRegisterMap()`。**接続ごとに1回、AO 同期の後**（リンクが生きていることを先に証明する。先に probe すると「ケーブルが死んでいる」と「f32t が無い」が同じ沈黙になる）。**ポーリング中に再判定しないこと**（記録中にレジスタマップが変わる）
+- **判定は i16t 側へ倒す**: 例外応答（`ModbusExceptionError`）は即「無し」、タイムアウトは `PRECISION_PROBE_ATTEMPTS`(3) 回まで再試行、値は全て有限であること（未実装ブロックの 0xFFFF 埋めは NaN になる）。誤って i16t に落ちても従来と同じ読み方になるだけだが、誤って f32t に上がると別物を float として記録してしまうため
+- `aiPrecisionRef` は `setAcquiring(true)` より前に確定させる（古い判定でポーリングが走らないように）
+- 表示名は `Integer 16 bit` / `Float 32 bit`（`AI_PRECISION_LABEL`）。接続ステータスと Application Info の `AI Precision` 行（`Chart Renderer` の直前）に出す
+- **フレーム間隔は f32t でも 10ms のまま**。旧 Extended モードは基準値を 1ms に下げていたが、USB 転送間隔制約（上記）に反するので復活させていない
 
 ### ポーリング（`App.tsx`）
 - **通信レートと記録レートは独立した2つの設定**。**この2つを1つのレートに統合しないこと**
@@ -292,7 +296,7 @@ ScriptRunner が実行するのは Python (Pyodide) のみ。以下は言語が�
 - **TSV**: File System Access API（`showSaveFilePicker`）でストリーミング書き出し。**整形・バッファ・`join()`・`write()` は `tsvWriterWorker.ts`（Web Worker）が担当**し、主スレッドには `showSaveFilePicker()` のユーザージェスチャだけを残す（高サンプリング時のフラッシュヒッチ回避）
   - 列順は `timestamp` / `ai_raw_*` / `ai_phy_*` / `ai_vlt_*` / `ao_raw_*` / `par_*`（AI 系3ブロックが隣接）。**`seq` 列は無い**（`seq` はインメモリの `DataPoint` 専用）
   - フラッシュは `TSV_FLUSH_MAX_ROWS`(500行) と `TSV_FLUSH_INTERVAL_MS`(60s) の**早い方**
-  - `ai_phy_*` / `ai_vlt_*` は `parseFloat(v.toFixed(physicalPrecision))` で丸め＋末尾ゼロ除去（ファイルサイズ削減）。`ai_raw_*` / `ao_raw_*` は常に `toString()` の整数（i16 レジスタ / 整数 mV なので）。**`par_*` だけは `formatFloat32`**（`physicalPrecision` を掛けない。理由は Param Editor の項）
+  - `ai_phy_*` / `ai_vlt_*` は `parseFloat(v.toFixed(physicalPrecision))` で丸め＋末尾ゼロ除去（ファイルサイズ削減）。`ai_raw_*` は `formatFloat32`（i16t では整数がそのまま出てバイト同一、f32t では最短の正確な小数）、`ao_raw_*` は `toString()` の整数（整数 mV なので）。**`par_*` だけは `formatFloat32`**（`physicalPrecision` を掛けない。理由は Param Editor の項）
   - `Float32Array` / `number[]` の両方を受け付ける
 - **OPFS クラッシュリカバリ**（`utils/opfsRecoveryShared.ts` + `opfsRecovery.ts` + `tsvWriterWorker.ts`）: ピッカーで選んだファイルは `FileSystemWritableFileStream` がスワップファイルへ溜め、`close()` で初めて実体へ swing する。つまり **Stop Save まで対象ファイルは 0 バイト**で、途中でクラッシュすると全損する。そこで全行を OPFS へも同期追記する（`createSyncAccessHandle()` は OPFS 限定・Worker 限定・スワップ無し・追記可能）
   - **ダーティビットは「ミラーファイルが存在すること」そのもの**。別フラグは持たない — クラッシュとは2つの書込みが食い違いうる瞬間そのものであり、この機能が絶対に許容できないのは「別の run の名前や時刻を持つ復旧ファイル」だから。メタデータ（元ファイル名・開始時刻）も**ミラー自身のファイル名にエンコードする**（サイドカーや localStorage にしない）。正常な Stop Save が消すので、起動時に残っているものは定義上「終わらなかった run」
@@ -463,7 +467,7 @@ ScriptRunner が無い」が再発する。オフライン動作は PWA にし�
 - **挙動を決めるチューニング値**は `src/constants.ts` に一元化し、`App.tsx` 等で重複定義しないこと。**UI のドロップダウンの中身**（`SAVE_RATE_OPTIONS` 等）は例外で `App.tsx` にある — 上の定数表末尾の注記を参照
 - `DataPoint` の `aiRaw`/`aiPhysical`/`aiVoltage` は `Float32Array` — 新規追加時も同様にすること
 - **UI レイアウト**: AI Input カードの縦レベルメーターは `w-4`、AO カードにはレベルメーターを設けない。数値色は `getLevelColor()` で Raw/Phy はレベル連動、Voltage は固定青 (`text-sky-600`) を維持する
-- **AI Raw の表示桁は整数のまま**（i16t の1通りしかないので）
+- **AI Raw のカード表示は f32t でも整数**（`Math.round`）。混乱を避けるため。小数は TSV・チャート・`GetAiRaw` には残る
 - **配色ルール（重要）**: 基調は **緑（emerald）とグレー（slate）**。状態を伝える必要が無い新規 UI 要素は、この2色だけで組む。
   - 緑はライト/ダークで濃淡を変える: 塗り = `bg-emerald-500 text-emerald-950 hover:bg-emerald-400`（Button の `default` バリアント＝トークン `--primary` / `--primary-hover` と同一）、文字/枠 = `text-emerald-600 dark:text-emerald-400` / `hover:border-emerald-400`、選択タブなどの塗り = `bg-emerald-500 text-emerald-950`
   - UI 表示文言は英語で統一する（アプリ既存 UI に合わせる）
