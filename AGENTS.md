@@ -54,12 +54,12 @@ src/
 ├── timerWorker.ts                   # タイマー抑制回避用 Worker（setTimeout/setInterval をワーカースレッドで保持）
 ├── hooks/
 │   ├── useTheme.ts                  # テーマ管理（localStorage 永続化）
-│   ├── useChartAxes.ts              # チャート軸設定（localStorage 永続化）
+│   ├── useChartAxes.ts              # チャート軸設定（8枚ぶんの配列・localStorage 永続化。保存形は `{ chart1..chart8 }`）
 │   ├── useScriptRunner.ts           # Pyodide Worker 管理（生成後は保持）+ SAB 先行確保 + タブ永続化
 │   ├── useSystemLog.ts              # System Log の購読（useSyncExternalStore）。**App では購読しないこと**（チャートが 10Hz で再描画される）。表示するコンポーネントだけが購読する
 │   └── useKeepAwake.ts              # ランチャーへのスリープ抑制要求（exe 限定）。ページ可視時のみ効く Screen Wake Lock を、最小化中も補う
 ├── components/
-│   ├── ChartPanel.tsx               # リアルタイムチャート（X/Y 軸切替、空状態表示、ModbusSimplePlotter ラッパ）。App.tsx が4枚描画
+│   ├── ChartPanel.tsx               # リアルタイムチャート（X/Y 軸切替、空状態表示、ModbusSimplePlotter ラッパ）。App.tsx が8枚描画（横幅が広いと4列×2段。2段目は既定で Y=`----`＋折りたたみ済み＝コンテキストも高さも持たない）。2段目（5〜8枚目）だけ右上の折りたたみボタンでチャート単位にヘッダー行だけへ畳める（1段目は常時表示でボタン無し）（PlotCanvas をアンマウント＝WebGL コンテキスト解放。状態は `chart_axes_v1` の `collapsed`）
 │   ├── FooterBar.tsx                # 画面下端固定の唯一のバー（ScriptRunner 状態 → System Log 最新1行のロール表示 → 右端＝実測ポーリング周期）。常設なので h-6/h-8 スペーサを持つ。**2段目を足さないこと**（旧 AppStatusBar は廃止し System Log へ統合済み）
 │   ├── SystemLogBody.tsx            # ログ行本体＋レベル絞り込みプルダウン＋Copy。ウィンドウ・フッターの2面で共有（行は memo 済み）
 │   ├── SystemLogPanel.tsx           # System Log ウィンドウ（UI 名: System Log）
@@ -92,7 +92,7 @@ src/
     ├── opfsRecovery.ts              # 起動時の残存ミラー検出・ダウンロード・削除（主スレッド側）
     ├── tsvFormat.ts                 # TSV ヘッダー／行整形の純粋関数（Worker が使用）
     ├── tsvWorkerProtocol.ts         # TSV Worker とのメッセージ型定義
-    ├── renderBackend.ts             # 描画バックエンド情報（WebGL2 GPU / Canvas2D CPU フォールバック）の共有ストア。ModbusSimplePlotter が報告し、ChartPanel バッジと App の再描画間隔制御が使用
+    ├── renderBackend.ts             # 描画バックエンド情報（WebGL2 GPU / Canvas2D CPU フォールバック）の共有ストア。ModbusSimplePlotter が報告し、Application Info の「Chart Renderer」行と App の再描画間隔制御が使用
     ├── backgroundTimer.ts           # timerWorker の主スレッド側（setBackgroundTimeout / Interval / clearBackgroundTimer）
     ├── appMode.ts                   # 実行形態の判定（web / launcher）。launcher が index.html へ差し込む meta マーカーが唯一の根拠
     ├── swUpdate.ts                   # SW 登録＋更新チェック（承諾ゲート付き）。main.tsx が起動時に、AppInfoPanel がボタンで呼ぶ
@@ -443,7 +443,7 @@ ScriptRunner が無い」が再発する。オフライン動作は PWA にし�
 - **チャート間引き（`src/modbus_simple_plotter/decimation.ts`）**: XY パラメトリックモードでは 1px ごとの min/max 間引きがループ形状（囲む面積＝散逸エネルギー）を壊すため、時系列・XY 共通で 2D M4 間引き（`decimate2DM4`）を用いる。WebGL2 GPU 時は目標 `8192` 点（以下は無間引き）、Canvas2D フォールバック時は目標 `1024` 点へ `ModbusSimplePlotter` 内部で自動間引きする。**不変条件：出力の連続する有限2点の間に、元データの無効点（X/Y いずれかが NaN）が存在しないこと** — `chartBuffer.ts` では非有限値を `GAP_SENTINEL` へ写像し、頂点シェーダと Canvas2D 双方で線分を切断する。`tests/m4Decimation.test.ts`・`tests/chartBuffer.test.ts`・`tests/plotterRenderer.test.ts` がこれらの不変条件を検査する。なお保存中の Origami バッファ折り畳み（`foldDataBufferHalf`）は別経路で、既存点の `[0,2,4,...]` 抽出と取り込み stride 倍化だけを行う
 - **間引きは列（`AxisColumnCache`）の上で走らせる**（`plotterRenderer.ts` の `getDecimated`）。65,536 点の M4 全走査のコストは大半が「DataPoint をアクセサ経由で読む」部分で、Float64 列の走査にすると 1 回あたり約 2ms → 0.4ms（Bun 実測）。キャッシュは**同じ配列オブジェクトで、先頭と最後にキャッシュした要素が同一のときだけ追記**、それ以外（保存開始・接続・Origami fold＝配列の差し替え、プレビューの先頭 splice、軸変更）は全再読込。**DataPoint を生成後に書き換えないこと** — この不変条件が崩れるとキャッシュが黙って古い値を描く。バッファを in-place で並べ替え・置換する経路を足すなら、配列を差し替えるか `sync` の判定を見直すこと
 - **間引き・描画の計算を主スレッドで重くしないこと。** 本アプリはデータロガーであり Modbus ポーリングも主スレッドで回るため、**描画側の負荷はポーリング周期のジッタ＝計測品質の劣化に直結する**。取り込み時の間引きは O(1)/点 を維持し、再描画時の走査が数 ms を超えるなら Worker へ移すこと（`tsvWriterWorker` / `pyodideWorker` に前例あり）
-- **`renderBackend` の GPU/CPU バッジ**は、`ModbusSimplePlotter` が実際に使用しているパス（ハードウェア `WebGL2` = `GPU`、ソフトウェア 3D 回避やコンテキスト失敗/ロスト時の `Canvas2D` フォールバック = `CPU`）を反映する。`App.tsx` は `accel === 'CPU'` のとき再描画最小間隔を `CHART_REDRAW_INTERVAL_CONSTRAINED_MS`(500ms) へ自動で落とす
+- **`renderBackend`（Application Info の「Chart Renderer」行。チャート毎の GPU/CPU バッジは利用者が行動できる情報ではないため撤去し、その位置はチャート単位の折りたたみボタン）**は、`ModbusSimplePlotter` が実際に使用しているパス（ハードウェア `WebGL2` = `GPU`、ソフトウェア 3D 回避やコンテキスト失敗/ロスト時の `Canvas2D` フォールバック = `CPU`）を反映する。`App.tsx` は `accel === 'CPU'` のとき再描画最小間隔を `CHART_REDRAW_INTERVAL_CONSTRAINED_MS`(500ms) へ自動で落とす
 - **ビルドチャンク分割**（`vite.config.ts`）: 依存パッケージを `vendor` / React を `react-vendor` チャンクへ分離（PWA キャッシュ効率のため）。`build.target` は `es2022`（モダンブラウザ限定のため down-level 不要）
 - **プリキャッシュ注入**（`vite.config.ts` の `precache-manifest` プラグイン）: ビルド時に `dist` の全アセットを走査し `dist/sw.js` の `PRECACHE_MANIFEST` / `CACHE_VERSION` / `APP_VERSION` を置換。`sw.js` 側のプレースホルダ（`const PRECACHE_MANIFEST = [];` / `const CACHE_VERSION = 'dev';` / `const APP_VERSION = '';`）の文字列を変更するとマッチしなくなり**オフライン動作や更新プロンプトのバージョン表示が壊れる**ため注意。アセット追加時は手書き不要（自動で含まれる）
 - **`base` はコマンド分岐**（`vite.config.ts`）: `build` / `preview` は `/modbus_simple_logger/`（GitHub Pages）、`dev` は `/`（sub-path HMR/manifest の不具合回避）。`index.html` の `manifest.json` / `icon.svg` / `icon.png` と `manifest.json` 内の `start_url`/`scope`/`icons` は **base 相対**で記述すること（subdir 直書き禁止）。SW 登録は `import.meta.env.BASE_URL` 経由で base 追従

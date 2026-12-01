@@ -117,7 +117,7 @@ import { FooterBar } from './components/FooterBar';
 import { SCRIPT_LANGUAGES } from './utils/scriptLanguages';
 import { SlideToConfirm } from './components/SlideToConfirm';
 import { useTheme } from './hooks/useTheme';
-import { useChartAxes } from './hooks/useChartAxes';
+import { isChartCollapsible, useChartAxes } from './hooks/useChartAxes';
 import { useScriptRunner } from './hooks/useScriptRunner';
 import { useKeepAwake } from './hooks/useKeepAwake';
 import { useUnloadGuard } from './hooks/useUnloadGuard';
@@ -568,6 +568,14 @@ const axisOptions = [
 // '----' hides a chart; it is a Y choice only (X always has something to plot
 // against, and 'time' is an X choice only).
 const HIDDEN_AXIS_KEY = '----';
+
+// Trace colour per chart slot, in display order: Matplotlib's default property
+// cycle ("tab10"), i.e. what plt.plot() picks when no colour is given. Results
+// are usually re-plotted in Matplotlib, so chart N here matches series N there.
+const CHART_TRACE_COLORS = [
+  '#1f77b4', '#ff7f0e', '#2ca02c', '#d62728',
+  '#9467bd', '#8c564b', '#e377c2', '#7f7f7f',
+] as const;
 const yAxisOptions = [
   { key: HIDDEN_AXIS_KEY, label: HIDDEN_AXIS_KEY },
   ...axisOptions.filter((option) => option.key !== 'time'),
@@ -582,12 +590,7 @@ let recoveryPromptStarted = false;
 
 function App() {
   const { isDarkMode, toggleTheme } = useTheme();
-  const {
-    chart1X, setChart1X, chart1Y, setChart1Y,
-    chart2X, setChart2X, chart2Y, setChart2Y,
-    chart3X, setChart3X, chart3Y, setChart3Y,
-    chart4X, setChart4X, chart4Y, setChart4Y,
-  } = useChartAxes(xAxisOptionKeys, yAxisOptionKeys);
+  const { slots: chartSlotStates, setters: chartSlotSetters } = useChartAxes(xAxisOptionKeys, yAxisOptionKeys);
 
   // The link is one fixed configuration (slave id, serial framing, register
   // map, poll rate) — see FIXED_SLAVE_ID / FIXED_SERIAL_SETTINGS /
@@ -652,19 +655,22 @@ function App() {
     }
     return m;
   }, [aiFreeLabels, paramFreeLabels]);
-  const chartSlots = [
-    { color: '#34d399', x: chart1X, y: chart1Y, setX: setChart1X, setY: setChart1Y },
-    { color: '#60a5fa', x: chart2X, y: chart2Y, setX: setChart2X, setY: setChart2Y },
-    { color: '#f472b6', x: chart3X, y: chart3Y, setX: setChart3X, setY: setChart3Y },
-    { color: '#fbbf24', x: chart4X, y: chart4Y, setX: setChart4X, setY: setChart4Y },
-  ];
+  const chartSlots = chartSlotStates.map((state, i) => ({
+    color: CHART_TRACE_COLORS[i % CHART_TRACE_COLORS.length],
+    x: state.x,
+    y: state.y,
+    collapsed: state.collapsed,
+    setX: chartSlotSetters[i].setX,
+    setY: chartSlotSetters[i].setY,
+    toggleCollapsed: chartSlotSetters[i].toggleCollapsed,
+  }));
   // Read by flushPendingDataPoints (a stable callback on the acquisition path),
   // so a ref rather than a dependency. With every chart set to '----' nothing
   // would redraw, and bumping displayRevision still re-renders App's subtree;
   // the buffer keeps filling either way so a chart shows current data the
   // moment it is re-enabled (the axis change itself re-renders it).
   const anyChartVisibleRef = useRef(true);
-  anyChartVisibleRef.current = chartSlots.some((slot) => slot.y !== HIDDEN_AXIS_KEY);
+  anyChartVisibleRef.current = chartSlots.some((slot) => slot.y !== HIDDEN_AXIS_KEY && !slot.collapsed);
   const [paramValues, setParamValues] = useState<number[]>(() => Array(PARAM_CHANNELS).fill(0));
   const [aiCollapsed, setAiCollapsed] = useState<boolean>(() => readJsonStorage<boolean>('ai_collapsed') ?? false);
   // AO and Parameter start collapsed: AI is what a session is normally watching,
@@ -2638,11 +2644,17 @@ function App() {
         )}
       </Card>
 
-      <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-4">
-        {chartSlots.map((slot) => (
+      {/* items-start: a minimised card keeps its header height instead of
+          stretching to the open cards beside it. */}
+      <div className="grid grid-cols-1 items-start gap-1 sm:grid-cols-2 lg:grid-cols-4">
+        {chartSlots.map((slot, i) => (
           <ChartPanel
             key={slot.color}
+            index={i}
             color={slot.color}
+            collapsible={isChartCollapsible(i)}
+            collapsed={slot.collapsed}
+            onToggleCollapsed={slot.toggleCollapsed}
             dataPoints={dataBufferRef.current}
             purgeEpoch={chartEpoch}
             displayRevision={displayRevision}

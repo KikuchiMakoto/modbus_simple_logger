@@ -3,6 +3,7 @@ import { FloatingWindow } from './FloatingWindow';
 import { checkForAppUpdate, isUpdateCheckSupported, type UpdateCheckResult } from '../utils/swUpdate';
 import { exportFullConfig, importFullConfig, printFullConfigReport } from '../utils/fullConfigExport';
 import { Button } from '@/components/ui/button';
+import { useRenderBackend } from '../utils/renderBackend';
 
 // Installed version of every dependency, injected at build time from
 // node_modules (see vite.config.ts). Keeping the versions out of this file is
@@ -65,6 +66,7 @@ export function AppInfoPanel({
   isSaving?: boolean;
   scriptRunning?: boolean;
 }) {
+  const renderBackend = useRenderBackend();
   const [checking, setChecking] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -142,6 +144,20 @@ export function AppInfoPanel({
                 >
                   GitHub
                 </a>
+              </dd>
+            </div>
+            {/* The only place the chart backend is shown (the per-chart badge was
+                removed). '-' until a chart has drawn once and reported it. */}
+            <div className="flex justify-between gap-2">
+              <dt className="shrink-0 text-slate-500 dark:text-slate-400">Chart Renderer</dt>
+              <dd
+                translate="no"
+                title={renderBackend?.detail}
+                className={`truncate font-mono ${renderBackend?.accel === 'CPU' ? 'text-amber-600 dark:text-amber-400' : ''}`}
+              >
+                {renderBackend
+                  ? `${renderBackend.api}${renderBackend.accel ? ` (${renderBackend.accel})` : ''}`
+                  : '-'}
               </dd>
             </div>
           </dl>

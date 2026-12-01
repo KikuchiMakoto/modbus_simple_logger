@@ -1,6 +1,6 @@
-import { memo, useEffect, useId, useMemo, useRef } from 'react';
-import { Badge } from '@/components/ui/badge';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { Card } from '@/components/ui/card';
+import { CollapseButton } from './CollapseButton';
 import { NativeSelect } from '@/components/ui/native-select';
 import {
   type AxisDescriptor,
@@ -8,7 +8,6 @@ import {
   type PlotRenderInput,
 } from '../modbus_simple_plotter';
 import type { DataPoint } from '../types';
-import { useRenderBackend } from '../utils/renderBackend';
 import { useUiScalePercent } from '../utils/uiScale';
 
 interface AxisOption {
@@ -17,7 +16,14 @@ interface AxisOption {
 }
 
 interface ChartPanelProps {
+  /** 0-based slot number; only used for the collapse button's label. */
+  index: number;
   color: string;
+  /** Whether this slot shows a collapse button at all (second row only). */
+  collapsible: boolean;
+  /** Minimised to the header row (axis pickers stay usable). */
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
   dataPoints: DataPoint[];
   displayRevision: number;
   /** Used as the PlotCanvas React key: bumping it unmounts the old canvas
@@ -111,7 +117,11 @@ function PlotCanvas({ renderInput }: PlotCanvasProps) {
 }
 
 function ChartPanelComponent({
+  index,
   color,
+  collapsible,
+  collapsed,
+  onToggleCollapsed,
   dataPoints,
   displayRevision,
   purgeEpoch,
@@ -129,11 +139,7 @@ function ChartPanelComponent({
   const yDesc = useMemo(() => parseAxisKey(yAxis), [yAxis]);
   const isPlotDisabled = yAxis === '----';
 
-  // Read from the shared store rather than from local state: the plotter detects
-  // the backend on init/fallback and App Info / App consume the same value.
-  const backend = useRenderBackend();
   const uiScalePercent = useUiScalePercent();
-  const backendNoteId = useId();
 
   const isEmpty = dataPoints.length === 0;
   const xTitle = xAxis === 'time' ? 'Timestamp' : xLabel;
@@ -183,37 +189,17 @@ function ChartPanelComponent({
             </option>
           ))}
         </NativeSelect>
-        {!isEmpty && !isPlotDisabled && backend && (
-          <div className="group/backend relative ml-auto shrink-0">
-            <Badge
-              translate="no"
-              tabIndex={0}
-              aria-describedby={backendNoteId}
-              variant={backend.accel === 'GPU' ? 'success' : backend.accel === 'CPU' ? 'warning' : 'neutral'}
-              className={`block cursor-help ${backend.accel === 'GPU' || backend.accel === 'CPU' ? '' : 'bg-slate-100 dark:bg-slate-800'}`}
-            >
-              {backend.accel || backend.api}
-            </Badge>
-            <div
-              id={backendNoteId}
-              role="tooltip"
-              className="pointer-events-none absolute right-0 top-full z-50 mt-1 hidden w-56 rounded border border-sky-400 bg-sky-50 p-2 text-left text-[0.7rem] font-normal normal-case leading-snug tracking-normal text-sky-900 shadow-lg group-hover/backend:block group-focus-within/backend:block dark:border-sky-500/60 dark:bg-slate-800 dark:text-sky-200"
-            >
-              <strong translate="no">{backend.api}</strong> — Plot render backend
-              <ul className="mt-1 list-disc space-y-0.5 pl-3">
-                <li>
-                  {backend.api === 'WebGL2'
-                    ? 'WebGL2 instanced traces (8k cap), drawn by the GPU'
-                    : 'Canvas2D fallback traces (1k cap), drawn by the CPU'}
-                </li>
-                <li translate="no" className="break-words">{backend.detail}</li>
-                {backend.accel === 'CPU' && <li>Canvas2D fallback active — redraw rate capped to protect polling</li>}
-              </ul>
-            </div>
+        {/* The render backend (GPU/CPU) used to be a badge here; it tells the
+            user nothing they can act on, and Application Info still shows it. */}
+        {collapsible && (
+          <div className="ml-auto shrink-0">
+            <CollapseButton collapsed={collapsed} onToggle={onToggleCollapsed} label={`Chart ${index + 1}`} />
           </div>
         )}
       </div>
-      {isPlotDisabled ? (
+      {/* Collapsed unmounts PlotCanvas, which disposes its WebGL context. The
+          buffer keeps filling, so expanding shows current data at once. */}
+      {collapsed ? null : isPlotDisabled ? (
         <div aria-hidden="true" style={{ height: PLOT_HEIGHT }} />
       ) : isEmpty ? (
         <div className="flex items-center justify-center text-sm text-slate-400" style={{ height: PLOT_HEIGHT }}>
