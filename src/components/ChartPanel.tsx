@@ -1,6 +1,5 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
 import { Card } from '@/components/ui/card';
-import { CollapseButton } from './CollapseButton';
 import { NativeSelect } from '@/components/ui/native-select';
 import {
   type AxisDescriptor,
@@ -16,14 +15,7 @@ interface AxisOption {
 }
 
 interface ChartPanelProps {
-  /** 0-based slot number; only used for the collapse button's label. */
-  index: number;
   color: string;
-  /** Whether this slot shows a collapse button at all (second row only). */
-  collapsible: boolean;
-  /** Minimised to the header row (axis pickers stay usable). */
-  collapsed: boolean;
-  onToggleCollapsed: () => void;
   dataPoints: DataPoint[];
   displayRevision: number;
   /** Used as the PlotCanvas React key: bumping it unmounts the old canvas
@@ -117,11 +109,7 @@ function PlotCanvas({ renderInput }: PlotCanvasProps) {
 }
 
 function ChartPanelComponent({
-  index,
   color,
-  collapsible,
-  collapsed,
-  onToggleCollapsed,
   dataPoints,
   displayRevision,
   purgeEpoch,
@@ -190,18 +178,13 @@ function ChartPanelComponent({
           ))}
         </NativeSelect>
         {/* The render backend (GPU/CPU) used to be a badge here; it tells the
-            user nothing they can act on, and Application Info still shows it. */}
-        {collapsible && (
-          <div className="ml-auto shrink-0">
-            <CollapseButton collapsed={collapsed} onToggle={onToggleCollapsed} label={`Chart ${index + 1}`} />
-          </div>
-        )}
+            user nothing they can act on. Application Info shows it. */}
       </div>
-      {/* Collapsed unmounts PlotCanvas, which disposes its WebGL context. The
-          buffer keeps filling, so expanding shows current data at once. */}
-      {collapsed ? null : isPlotDisabled ? (
-        <div aria-hidden="true" style={{ height: PLOT_HEIGHT }} />
-      ) : isEmpty ? (
+      {/* Y='----' collapses the card to this header row — the only way a
+          chart is collapsed, on all eight. No PlotCanvas means no WebGL
+          context; the buffer keeps filling, so picking a Y axis shows current
+          data at once. */}
+      {isPlotDisabled ? null : isEmpty ? (
         <div className="flex items-center justify-center text-sm text-slate-400" style={{ height: PLOT_HEIGHT }}>
           No data — connect device and start polling
         </div>

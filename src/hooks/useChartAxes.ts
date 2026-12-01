@@ -3,38 +3,29 @@ import { readJsonCookie, writeJsonCookie, type JsonValue } from '../utils/cookie
 
 export type ChartAxes = { x: string; y: string };
 
-/** Per-slot state: the axis pair plus whether the card is minimised. */
-export type ChartSlotState = ChartAxes & { collapsed: boolean };
-
-/**
- * Only the second row (charts 5-8) can be minimised. The first row is the
- * always-on view, so it has no collapse button and is never restored collapsed.
- */
-export const isChartCollapsible = (index: number) => index >= 4;
 
 const CHART_AXES_COOKIE_KEY = 'chart_axes_v1';
 
 /**
  * Defaults per chart slot, in display order (4 across × 2 rows on wide
- * screens). The second row starts hidden ('----') and minimised: a hidden
- * chart holds no WebGL context and draws nothing, so users who never touch it
- * pay nothing for it, and minimised it costs no page height either. Once the
- * user opens or closes a card, that choice is stored and restored like the axes.
+ * screens). The second row starts hidden: Y='----' is also how a chart is
+ * collapsed (ChartPanel shows only its header row), so there is no separate
+ * collapsed flag — the stored axes alone restore it.
  */
-export const DEFAULT_CHART_AXES: readonly ChartSlotState[] = [
-  { x: 'time', y: 'raw_00', collapsed: false },
-  { x: 'time', y: 'raw_01', collapsed: false },
-  { x: 'time', y: 'raw_02', collapsed: false },
-  { x: 'time', y: 'raw_03', collapsed: false },
-  { x: 'time', y: '----', collapsed: true },
-  { x: 'time', y: '----', collapsed: true },
-  { x: 'time', y: '----', collapsed: true },
-  { x: 'time', y: '----', collapsed: true },
+export const DEFAULT_CHART_AXES: readonly ChartAxes[] = [
+  { x: 'time', y: 'raw_00' },
+  { x: 'time', y: 'raw_01' },
+  { x: 'time', y: 'raw_02' },
+  { x: 'time', y: 'raw_03' },
+  { x: 'time', y: '----' },
+  { x: 'time', y: '----' },
+  { x: 'time', y: '----' },
+  { x: 'time', y: '----' },
 ];
 
 export const CHART_COUNT = DEFAULT_CHART_AXES.length;
 
-/** Storage key for slot i. The stored shape is `{ chart1: {x, y, collapsed}, … }`. */
+/** Storage key for slot i. The stored shape is `{ chart1: {x, y}, … }`. */
 export const chartStorageKey = (index: number) => `chart${index + 1}`;
 
 /**
@@ -45,15 +36,15 @@ export const chartStorageKey = (index: number) => `chart${index + 1}`;
  */
 export function useChartAxes(xAxisKeys: ReadonlySet<string>, yAxisKeys: ReadonlySet<string>) {
   // Read once: the stored value only seeds the state below.
-  const [slots, setSlots] = useState<ChartSlotState[]>(() => loadChartSlots(xAxisKeys, yAxisKeys));
+  const [slots, setSlots] = useState<ChartAxes[]>(() => loadChartSlots(xAxisKeys, yAxisKeys));
 
   useEffect(() => {
-    const stored: Record<string, ChartSlotState> = {};
-    slots.forEach((s, i) => { stored[chartStorageKey(i)] = s; });
+    const stored: Record<string, ChartAxes> = {};
+    slots.forEach((s, i) => { stored[chartStorageKey(i)] = { x: s.x, y: s.y }; });
     writeJsonCookie(CHART_AXES_COOKIE_KEY, stored);
   }, [slots]);
 
-  const update = useCallback((index: number, patch: (prev: ChartSlotState) => ChartSlotState) => {
+  const update = useCallback((index: number, patch: (prev: ChartAxes) => ChartAxes) => {
     setSlots((prev) => {
       const cur = prev[index];
       const nextSlot = patch(cur);
@@ -70,7 +61,6 @@ export function useChartAxes(xAxisKeys: ReadonlySet<string>, yAxisKeys: Readonly
     () => DEFAULT_CHART_AXES.map((_, i) => ({
       setX: (value: string) => update(i, (s) => (s.x === value ? s : { ...s, x: value })),
       setY: (value: string) => update(i, (s) => (s.y === value ? s : { ...s, y: value })),
-      toggleCollapsed: () => update(i, (s) => (isChartCollapsible(i) ? { ...s, collapsed: !s.collapsed } : s)),
     })),
     [update],
   );
@@ -78,11 +68,11 @@ export function useChartAxes(xAxisKeys: ReadonlySet<string>, yAxisKeys: Readonly
   return { slots, setters };
 }
 
-function loadChartSlots(xAxisKeys: ReadonlySet<string>, yAxisKeys: ReadonlySet<string>): ChartSlotState[] {
+function loadChartSlots(xAxisKeys: ReadonlySet<string>, yAxisKeys: ReadonlySet<string>): ChartAxes[] {
   const raw = readJsonCookie<JsonValue>(CHART_AXES_COOKIE_KEY);
   // Shape-checked per field below; this cast only lets us index.
   const saved = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as
-    Record<string, { x?: unknown; y?: unknown; collapsed?: unknown } | undefined>;
+    Record<string, { x?: unknown; y?: unknown } | undefined>;
   const sanitize = (value: unknown, fallback: string, keys: ReadonlySet<string>) =>
     typeof value === 'string' && keys.has(value) ? value : fallback;
   // Slots missing from storage (e.g. charts 5-8 for anyone upgrading from the
@@ -92,7 +82,6 @@ function loadChartSlots(xAxisKeys: ReadonlySet<string>, yAxisKeys: ReadonlySet<s
     return {
       x: sanitize(s?.x, def.x, xAxisKeys),
       y: sanitize(s?.y, def.y, yAxisKeys),
-      collapsed: isChartCollapsible(i) && typeof s?.collapsed === 'boolean' ? s.collapsed : def.collapsed,
     };
   });
 }
