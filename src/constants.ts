@@ -3,7 +3,23 @@ export const AO_CHANNELS = 8;
 export const PARAM_CHANNELS = 16;
 
 export const AI_START_REGISTER = 0;
+// Float32 (f32t) copy of the AI block, ABCD order, 2 registers per channel.
+// Only some firmware has it; see PRECISION_PROBE_* below.
+export const AI_FLOAT_START_REGISTER = 5000;
 export const AO_START_REGISTER = 0;
+
+// Connect-time probe for the f32t map at AI_FLOAT_START_REGISTER. Run once per
+// connect, after the AO sync has proved the link works, and never during
+// polling (the register map must not change underneath a recording).
+//
+// Biased towards i16t on purpose: wrongly picking i16t reads the same map this
+// app always read; wrongly picking f32t would decode something else as floats.
+// So: a Modbus exception reply is a definitive "no map"; a timeout is retried
+// PRECISION_PROBE_ATTEMPTS times before being believed; and the values must all
+// be finite (an unimplemented block padded with 0xFFFF decodes to NaN).
+export const PRECISION_PROBE_TIMEOUT_MS = 100;
+export const PRECISION_PROBE_ATTEMPTS = 3;
+export const PRECISION_PROBE_CHANNELS = 2;
 
 // Target points for Chart M4 (modbus_simple_plotter/decimation.ts). Output — time series and
 // XY alike, gap markers included — is capped at 1.5x this. Fewer points come

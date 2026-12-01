@@ -173,3 +173,36 @@ describe('WebSerialModbusClient', () => {
     await client.disconnect();
   }, 20000);
 });
+
+describe('readInputRegistersAsFloat32Abcd', () => {
+  test('requests count*2 registers from 5000 and decodes big-endian (ABCD) float32', async () => {
+    const values = [1.5, -1234.25];
+    const data: number[] = [];
+    for (const v of values) {
+      const b = new DataView(new ArrayBuffer(4));
+      b.setFloat32(0, v, false);
+      data.push(b.getUint8(0), b.getUint8(1), b.getUint8(2), b.getUint8(3));
+    }
+    let request: number[] = [];
+    const port = fakePort((frame) => {
+      request = Array.from(frame);
+      return withCrc([1, 4, data.length, ...data]);
+    });
+    const client = new WebSerialModbusClient(1, undefined, serialApi(port), false);
+    await client.connect();
+    await expect(client.readInputRegistersAsFloat32Abcd(5000, 2)).resolves.toEqual(values);
+    // slave, FC4, start 5000 = 0x1388, quantity 4 registers
+    expect(request.slice(0, 6)).toEqual([1, 4, 0x13, 0x88, 0, 4]);
+    await client.disconnect();
+  });
+
+  test('an exception reply rejects with ModbusExceptionError (the probe reads this as "no f32 map")', async () => {
+    const { ModbusExceptionError } = await import('../src/modbus/frameScan');
+    const port = fakePort(() => withCrc([1, 0x84, 2]));
+    const client = new WebSerialModbusClient(1, undefined, serialApi(port), false);
+    await client.connect();
+    const err = await client.readInputRegistersAsFloat32Abcd(5000, 2, 200).catch((e) => e);
+    expect(err).toBeInstanceOf(ModbusExceptionError);
+    await client.disconnect();
+  });
+});

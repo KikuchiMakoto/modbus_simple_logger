@@ -1636,6 +1636,37 @@ export class WebSerialModbusClient {
   }
 
   /**
+   * Read Input Registers (Function Code 4) as float32, ABCD byte order: each
+   * value spans two consecutive registers, high word first ([N: AB][N+1: CD]),
+   * i.e. plain big-endian IEEE 754.
+   * @param start - Starting register address (the f32 map starts at 5000)
+   * @param count - Number of float32 values (count*2 registers are read)
+   * @returns Array of float32 values
+   */
+  async readInputRegistersAsFloat32Abcd(start: number, count: number, timeoutMs = 1000): Promise<number[]> {
+    this.trace(`readInputRegistersAsFloat32Abcd()`, { start, count, timeoutMs });
+    const registerCount = count * 2;
+    assertUint16('Start address', start);
+    assertRegisterCount('Register count', registerCount, 125);
+    const payload = [start >> 8, start & 0xff, registerCount >> 8, registerCount & 0xff];
+    const frame = this.buildFrame(4, payload);
+    const expected = 5 + registerCount * 2; // addr + fc + byteCount + data + crc
+    const view = await this.transfer(frame, expected, timeoutMs);
+    const values: number[] = [];
+    const byteCount = view.getUint8(2);
+    assertRegisterByteCount(byteCount, registerCount);
+    for (let i = 0; i < count; i += 1) {
+      values.push(view.getFloat32(3 + i * 4, false));
+    }
+    this.trace(`readInputRegistersAsFloat32Abcd() done`, {
+      byteCount,
+      valuesLength: values.length,
+      preview: values.slice(0, 10),
+    });
+    return values;
+  }
+
+  /**
    * Write Single Coil (Function Code 5)
    * @param address - Coil address
    * @param value - Coil state (true = ON, false = OFF)
