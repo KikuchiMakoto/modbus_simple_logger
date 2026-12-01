@@ -276,7 +276,7 @@ export function AppInfoPanel({
           <ul className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-slate-800">
             <li className="flex items-center justify-between rounded px-2 py-1">
               <span className="font-medium">Ryota MANO</span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">Bug Reporter</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">QA &amp; Design Contributor</span>
             </li>
             <li className="flex items-center justify-between rounded px-2 py-1">
               <span className="font-medium">Itsuki SATO</span>
