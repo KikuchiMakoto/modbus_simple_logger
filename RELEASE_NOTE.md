@@ -6,6 +6,14 @@ v7 以降のバージョン番号は Linux kernel stable version の数字に追
 
 ## 7.x
 
+- **v7.3.7 (2026-12-01)**
+  - チャート描画を Plotly から依存ゼロの自前プロッタ（WebGL2 インスタンス描画＋Canvas2D フォールバック）へ置き換え。間引きを列キャッシュ上で行い、65,536 点の M4 走査を高速化。
+  - チャートを 8 枚（4 列 × 2 段）に拡張し、トレース色を Matplotlib 既定色順（tab10）に統一。Y=`----` のチャートはヘッダー行だけに畳まれ、2 段目は既定で非表示。
+  - 接続時に float32 レジスタ（5000 番〜、ABCD）の有無を自動判定し、対応デバイスでは Float 32 bit で取得。TSV の `ai_raw_*` は float32 精度で出力し、Raw カード表示は整数のまま。
+  - Application Info に AI Precision と Chart Renderer（描画バックエンド）を表示。チャート毎の GPU/CPU バッジは撤去。
+  - 保存中ボタンの点滅をコンポジタ処理（opacity のみ）に変更し、フレーム毎のデバッグログを既定で無効化して主スレッド負荷を軽減。
+  - Special Thanks の Ryota MANO の肩書を「QA & Design Contributor」に更新（バグ報告に加え、機能提案と macOS / Linux / Windows 各ブラウザでの検証）。
+  - 依存パッケージを更新（Vite 8.4.0 / tailwind-merge 3.7.2 ほか）。
 - **v7.3.6 (2026-11-24)**
   - アプリアイコンとロゴを新しい幾何学ベクター SVG（MSL パスパターン）へ刷新。
   - モダンブラウザ向けに SVG ファビコン（`image/svg+xml`）と PWA マニフェストの SVG アイコン対応を追加し、Apple Touch Icon やレガシー向けに 512x512 PNG も維持。

@@ -9,6 +9,8 @@ import {
   type ReactNode,
 } from 'react';
 import { WebSerialModbusClient } from './modbus/webserialClient';
+import { ModbusExceptionError } from './modbus/frameScan';
+import { AI_PRECISION_LABEL, type AiPrecision } from './modbus/aiPrecision';
 import {
   type AiCalibration,
   type AiChannel,
@@ -24,7 +26,11 @@ import {
   AO_CHANNELS,
   PARAM_CHANNELS,
   AI_START_REGISTER,
+  AI_FLOAT_START_REGISTER,
   AO_START_REGISTER,
+  PRECISION_PROBE_ATTEMPTS,
+  PRECISION_PROBE_CHANNELS,
+  PRECISION_PROBE_TIMEOUT_MS,
   RETRY_DELAY_MS,
   INPUT_READ_RETRY_WINDOW_MS,
   INPUT_READ_MAX_FAILURES_PER_WINDOW,
@@ -67,7 +73,7 @@ import {
   saveParamFreeLabels,
 } from './utils/calibration';
 import { createTsvWriter, type TsvSink } from './utils/tsvExport';
-import { foldDataBufferHalf } from './utils/m4Decimation';
+import { foldDataBufferHalf } from './modbus_simple_plotter';
 import {
   discardRecoveredRun,
   downloadRecoveredRun,
@@ -211,9 +217,45 @@ const FIXED_SLAVE_ID = 1;
 // possible 200 ms quiet period and a reopen), short enough that the button
 // never looks dead.
 const DISCONNECT_POLL_WAIT_MS = 3000;
-// The register map on the wire is always 16-bit int (i16t) Input Registers;
-// the 32-bit float (f32t) "Extended" mode has been removed.
-const PRECISION_LABEL = 'i16t';
+/** One AI read on the map chosen at connect. */
+function readAiBlock(client: WebSerialModbusClient, precision: AiPrecision, timeoutMs: number): Promise<number[]> {
+  return precision === 'f32t'
+    ? client.readInputRegistersAsFloat32Abcd(AI_FLOAT_START_REGISTER, AI_CHANNELS, timeoutMs)
+    : client.readInputRegisters(AI_START_REGISTER, AI_CHANNELS, timeoutMs);
+}
+
+/**
+ * Ask the device whether it has the f32t map, by reading the first
+ * PRECISION_PROBE_CHANNELS floats at AI_FLOAT_START_REGISTER.
+ *
+ * Biased towards 'i16t' (see the PRECISION_PROBE_* note in constants.ts):
+ * an exception reply ends the probe at once, a timeout is retried, and the
+ * answer must be finite floats. Any other failure also lands on 'i16t'.
+ */
+async function probeFloatRegisterMap(client: WebSerialModbusClient): Promise<AiPrecision> {
+  for (let attempt = 1; attempt <= PRECISION_PROBE_ATTEMPTS; attempt += 1) {
+    try {
+      const values = await client.readInputRegistersAsFloat32Abcd(
+        AI_FLOAT_START_REGISTER,
+        PRECISION_PROBE_CHANNELS,
+        PRECISION_PROBE_TIMEOUT_MS,
+      );
+      if (values.length >= PRECISION_PROBE_CHANNELS && values.every((v) => Number.isFinite(v))) {
+        console.info('[App] precision probe: f32t map answered', { attempt, values });
+        return 'f32t';
+      }
+      console.warn('[App] precision probe: reply was not a usable float block', { attempt, values });
+      return 'i16t';
+    } catch (err) {
+      if (err instanceof ModbusExceptionError) {
+        console.info('[App] precision probe: device has no f32t map (exception reply)', err);
+        return 'i16t';
+      }
+      console.info(`[App] precision probe: no answer (attempt ${attempt}/${PRECISION_PROBE_ATTEMPTS})`, err);
+    }
+  }
+  return 'i16t';
+}
 
 const createAiChannels = (calibration: AiCalibration[]): AiChannel[] =>
   Array.from({ length: AI_CHANNELS }, (_, idx) => {
@@ -375,9 +417,11 @@ const AiChannelCard = memo(function AiChannelCard({
           <div className="flex justify-between items-center leading-none">
             <span className="shrink-0 text-sm text-slate-600 font-medium dark:text-slate-300 leading-none">Raw</span>
             <span className={`text-xl font-bold leading-none tabular-nums ${aiTextColor}`}>
-              {/* i16t Input Registers, so raw is an integer count —
-                  a decimal point here would be noise. */}
-              {raw}
+              {/* Shown as an integer count on either register map. Under
+                  f32t the fraction is still in the TSV, the charts and
+                  GetAiRaw; the card is for watching, and a decimal point
+                  here would be noise. */}
+              {Math.round(raw)}
             </span>
           </div>
           <div className="flex justify-between items-center pt-px border-t border-slate-200 dark:border-slate-700 leading-none">
@@ -568,6 +612,14 @@ const axisOptions = [
 // '----' hides a chart; it is a Y choice only (X always has something to plot
 // against, and 'time' is an X choice only).
 const HIDDEN_AXIS_KEY = '----';
+
+// Trace colour per chart slot, in display order: Matplotlib's default property
+// cycle ("tab10"), i.e. what plt.plot() picks when no colour is given. Results
+// are usually re-plotted in Matplotlib, so chart N here matches series N there.
+const CHART_TRACE_COLORS = [
+  '#1f77b4', '#ff7f0e', '#2ca02c', '#d62728',
+  '#9467bd', '#8c564b', '#e377c2', '#7f7f7f',
+] as const;
 const yAxisOptions = [
   { key: HIDDEN_AXIS_KEY, label: HIDDEN_AXIS_KEY },
   ...axisOptions.filter((option) => option.key !== 'time'),
@@ -582,12 +634,7 @@ let recoveryPromptStarted = false;
 
 function App() {
   const { isDarkMode, toggleTheme } = useTheme();
-  const {
-    chart1X, setChart1X, chart1Y, setChart1Y,
-    chart2X, setChart2X, chart2Y, setChart2Y,
-    chart3X, setChart3X, chart3Y, setChart3Y,
-    chart4X, setChart4X, chart4Y, setChart4Y,
-  } = useChartAxes(xAxisOptionKeys, yAxisOptionKeys);
+  const { slots: chartSlotStates, setters: chartSlotSetters } = useChartAxes(xAxisOptionKeys, yAxisOptionKeys);
 
   // The link is one fixed configuration (slave id, serial framing, register
   // map, poll rate) — see FIXED_SLAVE_ID / FIXED_SERIAL_SETTINGS /
@@ -607,17 +654,19 @@ function App() {
   const [aiChannels, setAiChannels] = useState<AiChannel[]>(() => createAiChannels(aiCalibration));
   const [aoChannels, setAoChannels] = useState<AoChannel[]>(createAoChannels);
   const [connected, setConnected] = useState(false);
+  // AI register map for this connection (probeFloatRegisterMap). The ref is
+  // what the polling loop reads; the state only feeds Application Info.
+  const [aiPrecision, setAiPrecision] = useState<AiPrecision>('i16t');
+  const aiPrecisionRef = useRef<AiPrecision>('i16t');
   const [acquiring, setAcquiring] = useState(false);
   const [activeSaveFilename, setActiveSaveFilename] = useState('');
   const [saveStartedAt, setSaveStartedAt] = useState<number | null>(null);
   const [saveElapsedMs, setSaveElapsedMs] = useState(0);
   const [savePointCount, setSavePointCount] = useState(0);
   const [displayRevision, setDisplayRevision] = useState(0);
-  // Bumped to force a full Plotly purge + remount of every chart (used as the
-  // Plot's React key). Only handleConnect bumps it, while the charts are still
-  // empty — re-decimation must not (see AGENTS.md). The periodic
-  // timed purge was removed in v3.1 (see constants.ts); ChartPanel now releases
-  // the WebGL context explicitly, which is what the timer was really after.
+  // Bumped to force a fresh PlotCanvas mount of every chart (used as the
+  // PlotCanvas React key). Only handleConnect bumps it, while the charts are
+  // still empty, so each session starts with fresh WebGL2 buffers and context.
   const [chartEpoch, setChartEpoch] = useState(0);
   const [calibrationPanelOpen, setCalibrationPanelOpen] = useState(false);
   const [inputCalibratorPanelOpen, setInputCalibratorPanelOpen] = useState(false);
@@ -654,12 +703,13 @@ function App() {
     }
     return m;
   }, [aiFreeLabels, paramFreeLabels]);
-  const chartSlots = [
-    { color: '#34d399', x: chart1X, y: chart1Y, setX: setChart1X, setY: setChart1Y },
-    { color: '#60a5fa', x: chart2X, y: chart2Y, setX: setChart2X, setY: setChart2Y },
-    { color: '#f472b6', x: chart3X, y: chart3Y, setX: setChart3X, setY: setChart3Y },
-    { color: '#fbbf24', x: chart4X, y: chart4Y, setX: setChart4X, setY: setChart4Y },
-  ];
+  const chartSlots = chartSlotStates.map((state, i) => ({
+    color: CHART_TRACE_COLORS[i % CHART_TRACE_COLORS.length],
+    x: state.x,
+    y: state.y,
+    setX: chartSlotSetters[i].setX,
+    setY: chartSlotSetters[i].setY,
+  }));
   // Read by flushPendingDataPoints (a stable callback on the acquisition path),
   // so a ref rather than a dependency. With every chart set to '----' nothing
   // would redraw, and bumping displayRevision still re-renders App's subtree;
@@ -980,11 +1030,11 @@ function App() {
     });
   }, []);
 
-  // What Plotly actually rendered with. Detected by the charts, reported through
-  // a module store; read here only to pick the redraw floor below.
+  // What ModbusSimplePlotter actually rendered with. Detected on init/fallback,
+  // reported through a module store; read here only to pick the redraw floor.
   const renderBackend = useRenderBackend();
 
-  // The redraw floor follows the machine, because 5 fps of four scattergl charts
+  // The redraw floor follows the machine, because 5 fps of four WebGL2 charts
   // is cheap on a GPU and expensive without one. Two signals, either sufficient:
   //
   //   CPU rasterizer — every redraw becomes main-thread pixel work, contending
@@ -1015,9 +1065,8 @@ function App() {
     if (chartRedrawDueSinceRef.current === 0) chartRedrawDueSinceRef.current = now;
 
     // Acquisition first, and this is the part priority alone cannot buy: a
-    // Plotly redraw is tens of ms of synchronous work, and once started nothing
-    // preempts it. Landing it while a transfer is awaiting its reply delays that
-    // promise continuation — jitter in the capture timestamps, and read timeouts
+    // synchronous chart redraw, once started, holds the thread. Landing it while
+    // a transfer is awaiting its reply delays that promise continuation — jitter in the capture timestamps, and read timeouts
     // at the fast poll rates. So it waits for the gap between polls, which costs
     // the chart a fraction of a second and the recording nothing.
     if (
@@ -1106,7 +1155,7 @@ function App() {
     // its stride every time the buffer fills, so new chart points arrive every
     // 100 ms at stride 1 but only every 6.4 s at stride 64 — while the flush
     // itself keeps running 10x/s throughout. Arming on every flush therefore
-    // redrew four scattergl charts a dozen times per actual change late in a
+    // redrew four charts a dozen times per actual change late in a
     // capture, each redraw painting a trace identical to the last, and the
     // waste grew without bound as the run got longer. That cost landed on the
     // main thread between two Modbus transfers, which is exactly where this app
@@ -1506,7 +1555,7 @@ function App() {
       );
     } else {
       try {
-        aiSourceValues = await client.readInputRegisters(AI_START_REGISTER, AI_CHANNELS, readTimeoutMs);
+        aiSourceValues = await readAiBlock(client, aiPrecisionRef.current, readTimeoutMs);
       } catch (readError) {
         inputReadFailureTimestampsRef.current.push(Date.now());
         const normalizedReadError =
@@ -1515,7 +1564,7 @@ function App() {
           console.warn('[App] AI read failed; retrying once', normalizedReadError);
           try {
             await waitMs(RETRY_DELAY_MS);
-            aiSourceValues = await client.readInputRegisters(AI_START_REGISTER, AI_CHANNELS, readTimeoutMs);
+            aiSourceValues = await readAiBlock(client, aiPrecisionRef.current, readTimeoutMs);
           } catch (retryReadError) {
             inputReadFailureTimestampsRef.current.push(Date.now());
             firstError = new Error(
@@ -1864,6 +1913,13 @@ function App() {
         throw new Error(`Failed to sync AO Holding Registers: ${(err as Error).message}`);
       }
 
+      // After the AO sync, so the link is already proven: probing first would
+      // make "dead cable" and "no f32t map" the same silence. The ref is set
+      // before setAcquiring(true), so no poll can run on the old answer.
+      const precision = await probeFloatRegisterMap(client);
+      aiPrecisionRef.current = precision;
+      setAiPrecision(precision);
+
       clientRef.current = client;
       pendingClient = null;
       outputHoldingFailureTimestampsRef.current = [];
@@ -1876,7 +1932,7 @@ function App() {
       // that no longer exists.
       clearStatusSource('link');
       setStatus(
-        `Connected @ ${formatSerialSettings(serialSettings)} - ${PRECISION_LABEL}`,
+        `Connected @ ${formatSerialSettings(serialSettings)} - ${AI_PRECISION_LABEL[precision]}`,
         'link',
       );
       await requestWakeLock();
@@ -2641,7 +2697,9 @@ function App() {
         )}
       </Card>
 
-      <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-4">
+      {/* items-start: a hidden ('----') card keeps its header height instead
+          of stretching to the open cards beside it. */}
+      <div className="grid grid-cols-1 items-start gap-1 sm:grid-cols-2 lg:grid-cols-4">
         {chartSlots.map((slot) => (
           <ChartPanel
             key={slot.color}
@@ -2717,6 +2775,7 @@ function App() {
         open={appInfoPanelOpen}
         onClose={() => setAppInfoPanelOpen(false)}
         connected={connected}
+        aiPrecision={connected ? aiPrecision : null}
         isSaving={!!tsvWriterRef.current}
         scriptRunning={scriptRunner.scriptRunning}
       />

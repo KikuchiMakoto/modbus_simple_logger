@@ -30,14 +30,16 @@ export function getAxisAccessor(desc: AxisDescriptor): AxisAccessor {
 /** [outX, outY, xMin, xMax, yMin, yMax]. Extents are over finite values only. */
 export type DecimationResult = [Float64Array, Float64Array, number, number, number, number];
 
-/** Output cap as a multiple of the target. See decimate2DM4. */
+/** Output cap as a multiple of the target. See decimateColumnsM4. */
 export const DECIMATION_MAX_OUTPUT_RATIO = 1.5;
 
 // Scratch buffers reused across calls. Four charts decimate one after another
 // on the main thread on every redraw, and the buffer can hold 65,536 points;
 // reallocating ~1.3 MB of typed arrays per chart per redraw is pure GC churn.
-// Nothing here escapes: the returned arrays are always fresh copies, because
-// Plotly keeps a reference to the trace data it was handed.
+// Nothing here escapes: the returned arrays are always fresh copies.
+//
+// scratchX/Y are only the DataPoint wrapper's extraction target. The column
+// decimator never writes them, so it may be handed them as its input.
 let scratchX = new Float64Array(0);
 let scratchY = new Float64Array(0);
 let scratchValid = new Uint8Array(0);
@@ -45,40 +47,24 @@ let scratchBoundary = new Int32Array(0);
 
 function ensureScratch(n: number): void {
   if (scratchX.length >= n) return;
-  // Grow geometrically so a buffer filling towards its cap does not reallocate
-  // on every call.
   const size = Math.max(n, scratchX.length * 2, 1024);
   scratchX = new Float64Array(size);
   scratchY = new Float64Array(size);
+}
+
+function ensureValidScratch(n: number): void {
+  if (scratchValid.length >= n) return;
+  const size = Math.max(n, scratchValid.length * 2, 1024);
   scratchValid = new Uint8Array(size);
-  // Portion bounds are stored as [start, end) pairs; a bucket of k samples has
-  // at most ceil(k / 2) + 1 portions, so 2 * size + 4 always suffices.
   scratchBoundary = new Int32Array(size * 2 + 4);
 }
 
 /**
- * Chart M4 decimation for both time series and XY (parametric) curves.
- *
- * Splits the input into buckets by sample index and, within each bucket, keeps
- * the first/last sample and the Y extrema of every *valid run* — plus the X
- * extrema when X is not monotonic time, where a hysteresis loop turns around on
- * X as often as on Y. Points stay in source order, so loops are drawn in the
- * order they were traced; nothing is sorted by X.
- *
- * Invariant (the reason this is not a plain per-bucket M4): between any two
- * consecutive finite output points there is no invalid input sample. A NaN in
- * X or Y is a gap in the record, and bridging it draws a line through data that
- * does not exist. Every time output crosses one or more invalid samples a
- * single NaN marker is emitted, which scattergl renders as a line break
- * (`connectgaps: false`).
- *
- * Budget: output never exceeds floor(target * DECIMATION_MAX_OUTPUT_RATIO)
- * points, markers included. A bucket whose runs would not fit keeps its
- * longest runs and drops the rest — a dropped run is shown as part of the gap,
- * never joined across it. Short runs are what get dropped, and a run of one
- * sample draws nothing in `lines` mode anyway.
- *
- * Extents are computed in the same pass, over finite values of each axis.
+ * Chart M4 decimation for both time series and XY (parametric) curves, over
+ * DataPoint objects. Thin wrapper over {@link decimateColumnsM4}: extracts the
+ * two selected axes into scratch columns first. The plotter itself does not use
+ * this — it keeps an incrementally maintained {@link AxisColumnCache} so a
+ * redraw does not re-read every DataPoint (see columnCache.ts).
  */
 export function decimate2DM4(
   points: readonly DataPoint[],
@@ -87,24 +73,53 @@ export function decimate2DM4(
   targetPoints: number,
 ): DecimationResult {
   const n = points.length;
+  ensureScratch(n);
   const getX = getAxisAccessor(xDesc);
   const getY = getAxisAccessor(yDesc);
+  const xs = scratchX;
+  const ys = scratchY;
+  for (let i = 0; i < n; i++) {
+    const p = points[i];
+    xs[i] = getX(p);
+    ys[i] = getY(p);
+  }
+  return decimateColumnsM4(xs, ys, n, xDesc.kind === 'time', targetPoints);
+}
+
+/**
+ * Chart M4 decimation over columnar axis values `xs[0..n)` / `ys[0..n)`.
+ *
+ * Splits the input into buckets by sample index and, within each bucket, keeps
+ * the first/last sample and the Y extrema of every *valid run* — plus the X
+ * extrema when X is not monotonic time, where a hysteresis loop turns around on
+ * X as often as on Y. Points stay in source order, so loops are drawn in the
+ * order they were traced; nothing is sorted by X.
+ *
+ * Invariant: between any two consecutive finite output points there is no
+ * invalid input sample. A NaN in X or Y emits a single NaN gap marker so the
+ * plotter breaks the line rather than bridging missing data.
+ *
+ * `xs`/`ys` are only read (they may be longer than `n`); the returned arrays
+ * are always fresh.
+ */
+export function decimateColumnsM4(
+  xs: Float64Array,
+  ys: Float64Array,
+  n: number,
+  xIsTime: boolean,
+  targetPoints: number,
+): DecimationResult {
   let xMin = Infinity;
   let xMax = -Infinity;
   let yMin = Infinity;
   let yMax = -Infinity;
 
   if (n <= targetPoints) {
-    // Nothing to reduce: every point, NaNs included, goes to Plotly as is, and
-    // Plotly breaks the line at each NaN itself.
-    const outX = new Float64Array(n);
-    const outY = new Float64Array(n);
+    const outX = xs.slice(0, n);
+    const outY = ys.slice(0, n);
     for (let i = 0; i < n; i++) {
-      const p = points[i];
-      const x = getX(p);
-      const y = getY(p);
-      outX[i] = x;
-      outY[i] = y;
+      const x = outX[i];
+      const y = outY[i];
       if (Number.isFinite(x)) {
         if (x < xMin) xMin = x;
         if (x > xMax) xMax = x;
@@ -117,28 +132,16 @@ export function decimate2DM4(
     return [outX, outY, xMin, xMax, yMin, yMax];
   }
 
-  // Fast path for the overwhelmingly common case — every sample finite, and on
-  // a time axis, timestamps non-decreasing. One fused pass straight off the
-  // DataPoints, no scratch copies. It bails out (null) the moment it sees an
-  // invalid sample or a clock step, and the general path below takes over;
-  // for finite data both paths produce identical output.
-  const fast = decimateFinite(points, getX, getY, xDesc.kind !== 'time', targetPoints);
+  const fast = decimateFinite(xs, ys, n, !xIsTime, targetPoints);
   if (fast) return fast;
 
-  // General path. Pass 1: read each axis once, into flat arrays, since the run
-  // split and the per-run extrema below each revisit samples.
-  ensureScratch(n);
-  const xs = scratchX;
-  const ys = scratchY;
+  ensureValidScratch(n);
   const valid = scratchValid;
-  let monotonic = xDesc.kind === 'time';
+  let monotonic = xIsTime;
   let prevX = -Infinity;
   for (let i = 0; i < n; i++) {
-    const p = points[i];
-    const x = getX(p);
-    const y = getY(p);
-    xs[i] = x;
-    ys[i] = y;
+    const x = xs[i];
+    const y = ys[i];
     const fx = Number.isFinite(x);
     const fy = Number.isFinite(y);
     valid[i] = fx && fy ? 1 : 0;
@@ -158,24 +161,17 @@ export function decimate2DM4(
     }
   }
 
-  // Monotonic time: a run's X extrema are its first and last sample, so only
-  // Y needs searching. Anything else (XY, or a clock that stepped backwards)
-  // tracks X extrema too.
   const trackX = !monotonic;
-  // Bucket count is sized for one full run plus two markers per bucket; the
-  // spare slot per bucket is the slack gap-heavy buckets draw on (see budget).
   const { core, maxOutput, numBuckets, bucketSize } = layout(n, trackX, targetPoints);
+  const activeBuckets = Math.min(numBuckets, Math.ceil(n / bucketSize));
 
   const outX = new Float64Array(maxOutput);
   const outY = new Float64Array(maxOutput);
   let out = 0;
-  // Source index of the last finite point written, and of the latest invalid
-  // sample seen so far. A marker is owed exactly when the latter is newer.
   let lastEmitted = -1;
   let lastInvalid = -1;
   const bounds = scratchBoundary;
   const cand = new Int32Array(core);
-  // Per-portion "keep" flags for over-budget buckets; reused.
   let keep = new Uint8Array(64);
 
   const emitRun = (start: number, end: number, invalidBefore: number): void => {
@@ -208,7 +204,6 @@ export function decimate2DM4(
         cand[count++] = xmaxI;
       }
       cand[count++] = end - 1;
-      // Insertion sort into source order; at most six entries.
       for (let i = 1; i < count; i++) {
         const key = cand[i];
         let j = i - 1;
@@ -231,17 +226,13 @@ export function decimate2DM4(
     lastEmitted = end - 1;
   };
 
-  // Cost of a run including its (possible) marker. Conservative: the marker is
-  // counted even where none is owed.
   const costOf = (len: number): number => (len < core ? len : core) + 1;
 
-  for (let b = 0; b < numBuckets; b++) {
+  for (let b = 0; b < activeBuckets; b++) {
     const bStart = b * bucketSize;
     if (bStart >= n) break;
     const bEnd = Math.min(n, bStart + bucketSize);
 
-    // Split the bucket into valid runs. `invalidAtStart` is the latest invalid
-    // sample before the bucket, which is what a run starting at bStart follows.
     const invalidAtStart = lastInvalid;
     let portions = 0;
     let runStart = -1;
@@ -266,10 +257,8 @@ export function decimate2DM4(
     if (portions === 0) continue;
 
     // This bucket may spend whatever is left after reserving one full run plus
-    // marker (core + 1) for every bucket still to come. Ordinary buckets use at
-    // most `core`, so the slack they leave accumulates for the buckets that do
-    // contain gaps, rather than those having to drop runs.
-    const budget = maxOutput - out - (numBuckets - b - 1) * (core + 1);
+    // marker (core + 1) for every active bucket still to come.
+    const budget = maxOutput - out - (activeBuckets - b - 1) * (core + 1);
     let total = 0;
     for (let r = 0; r < portions; r++) total += costOf(bounds[r * 2 + 1] - bounds[r * 2]);
 
@@ -281,7 +270,6 @@ export function decimate2DM4(
       continue;
     }
 
-    // Over budget: keep the longest runs that fit, greedily.
     if (keep.length < portions) keep = new Uint8Array(portions * 2);
     keep.fill(0, 0, portions);
     let remaining = budget;
@@ -303,11 +291,6 @@ export function decimate2DM4(
     for (let r = 0; r < portions; r++) {
       if (!keep[r]) continue;
       const s = bounds[r * 2];
-      // A dropped run is treated as part of the gap: anything before this run
-      // that was not emitted forces a marker. The run's own predecessor is an
-      // invalid sample (or, at bStart, whatever preceded the bucket), and a
-      // dropped run in between leaves lastEmitted older than that, so the
-      // marker condition below still sees it.
       const before = s === bStart ? invalidAtStart : s - 1;
       emitRun(s, bounds[r * 2 + 1], before);
     }
@@ -316,7 +299,6 @@ export function decimate2DM4(
   return [outX.subarray(0, out), outY.subarray(0, out), xMin, xMax, yMin, yMax];
 }
 
-/** Bucket layout shared by both paths, so they agree exactly on finite data. */
 function layout(n: number, trackX: boolean, targetPoints: number) {
   const core = trackX ? 6 : 4;
   const capacity = core + 2;
@@ -325,19 +307,13 @@ function layout(n: number, trackX: boolean, targetPoints: number) {
   return { core, capacity, maxOutput, numBuckets, bucketSize: Math.ceil(n / numBuckets) };
 }
 
-/**
- * Single-pass M4 for all-finite input. Returns null (having written nothing
- * anyone sees) on the first non-finite sample, or — when `trackX` is false —
- * on the first timestamp that steps backwards.
- */
 function decimateFinite(
-  points: readonly DataPoint[],
-  getX: AxisAccessor,
-  getY: AxisAccessor,
+  xs: Float64Array,
+  ys: Float64Array,
+  n: number,
   trackX: boolean,
   targetPoints: number,
 ): DecimationResult | null {
-  const n = points.length;
   const { maxOutput, numBuckets, bucketSize } = layout(n, trackX, targetPoints);
   const outX = new Float64Array(maxOutput);
   const outY = new Float64Array(maxOutput);
@@ -354,9 +330,8 @@ function decimateFinite(
     if (start >= n) break;
     const end = Math.min(n, start + bucketSize);
 
-    const p0 = points[start];
-    const x0 = getX(p0);
-    const y0 = getY(p0);
+    const x0 = xs[start];
+    const y0 = ys[start];
     if (!Number.isFinite(x0) || !Number.isFinite(y0)) return null;
     if (!trackX) {
       if (x0 < prevX) return null;
@@ -372,10 +347,8 @@ function decimateFinite(
     let xhiI = start;
 
     for (let i = start + 1; i < end; i++) {
-      const p = points[i];
-      const x = getX(p);
-      const y = getY(p);
-      // x - x is NaN exactly for NaN and ±Infinity: one test, no call.
+      const x = xs[i];
+      const y = ys[i];
       if (x - x !== 0 || y - y !== 0) return null;
       if (trackX) {
         if (x < xlo) { xlo = x; xloI = i; }
@@ -419,17 +392,16 @@ function decimateFinite(
     for (let i = 0; i < count; i++) {
       const idx = cand[i];
       if (idx === prev) continue;
-      const p = points[idx];
-      outX[out] = getX(p);
-      outY[out] = getY(p);
+      outX[out] = xs[idx];
+      outY[out] = ys[idx];
       out++;
       prev = idx;
     }
   }
 
   if (!trackX) {
-    xMin = getX(points[0]);
-    xMax = getX(points[n - 1]);
+    xMin = xs[0];
+    xMax = xs[n - 1];
   }
   return [outX.subarray(0, out), outY.subarray(0, out), xMin, xMax, yMin, yMax];
 }

@@ -3,6 +3,8 @@ import { FloatingWindow } from './FloatingWindow';
 import { checkForAppUpdate, isUpdateCheckSupported, type UpdateCheckResult } from '../utils/swUpdate';
 import { exportFullConfig, importFullConfig, printFullConfigReport } from '../utils/fullConfigExport';
 import { Button } from '@/components/ui/button';
+import { useRenderBackend } from '../utils/renderBackend';
+import { AI_PRECISION_LABEL, type AiPrecision } from '../modbus/aiPrecision';
 
 // Installed version of every dependency, injected at build time from
 // node_modules (see vite.config.ts). Keeping the versions out of this file is
@@ -16,8 +18,6 @@ const DEP_VERSIONS: Record<string, string | undefined> = JSON.parse(
 const LIBRARIES = [
   { name: 'React', pkg: 'react', license: 'MIT' },
   { name: 'React DOM', pkg: 'react-dom', license: 'MIT' },
-  { name: 'Plotly.js', pkg: 'plotly.js', license: 'MIT' },
-  { name: 'react-plotly.js', pkg: 'react-plotly.js', license: 'MIT' },
   { name: 'react-rnd', pkg: 'react-rnd', license: 'MIT' },
   { name: 'Tailwind CSS', pkg: 'tailwindcss', license: 'MIT' },
   // shadcn/ui itself is copied-in source (src/components/ui/), not a package;
@@ -33,7 +33,6 @@ const LIBRARIES = [
   { name: 'TypeScript', pkg: 'typescript', license: 'Apache-2.0' },
   { name: 'Iosevka', pkg: '@fontsource/iosevka', license: 'OFL-1.1' },
   { name: 'Prism', pkg: 'prismjs', license: 'MIT' },
-  { name: 'buffer', pkg: 'buffer', license: 'MIT' },
   { name: 'react-simple-code-editor', pkg: 'react-simple-code-editor', license: 'MIT' },
   { name: 'Pyodide', pkg: 'pyodide', license: 'MPL-2.0' },
 ].map((lib) => ({ ...lib, version: DEP_VERSIONS[lib.pkg] ?? 'unknown' }));
@@ -57,6 +56,7 @@ export function AppInfoPanel({
   open,
   onClose,
   connected = false,
+  aiPrecision = null,
   isSaving = false,
   scriptRunning = false,
 }: {
@@ -65,9 +65,12 @@ export function AppInfoPanel({
   // Applying an update reloads the page, which would drop the port and stop the
   // measurement — so while a device is connected there is nothing to check for.
   connected?: boolean;
+  /** AI register map of the current connection; null while disconnected. */
+  aiPrecision?: AiPrecision | null;
   isSaving?: boolean;
   scriptRunning?: boolean;
 }) {
+  const renderBackend = useRenderBackend();
   const [checking, setChecking] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -145,6 +148,28 @@ export function AppInfoPanel({
                 >
                   GitHub
                 </a>
+              </dd>
+            </div>
+            {/* Decided by the connect-time probe, so there is nothing to show
+                until a device is connected. */}
+            <div className="flex justify-between gap-2">
+              <dt className="shrink-0 text-slate-500 dark:text-slate-400">AI Precision</dt>
+              <dd translate="no" className="truncate font-mono">
+                {aiPrecision ? AI_PRECISION_LABEL[aiPrecision] : '-'}
+              </dd>
+            </div>
+            {/* The only place the chart backend is shown (the per-chart badge was
+                removed). '-' until a chart has drawn once and reported it. */}
+            <div className="flex justify-between gap-2">
+              <dt className="shrink-0 text-slate-500 dark:text-slate-400">Chart Renderer</dt>
+              <dd
+                translate="no"
+                title={renderBackend?.detail}
+                className={`truncate font-mono ${renderBackend?.accel === 'CPU' ? 'text-amber-600 dark:text-amber-400' : ''}`}
+              >
+                {renderBackend
+                  ? `${renderBackend.api}${renderBackend.accel ? ` (${renderBackend.accel})` : ''}`
+                  : '-'}
               </dd>
             </div>
           </dl>
@@ -251,7 +276,7 @@ export function AppInfoPanel({
           <ul className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-slate-800">
             <li className="flex items-center justify-between rounded px-2 py-1">
               <span className="font-medium">Ryota MANO</span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">Bug Reporter</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">QA &amp; Design Contributor</span>
             </li>
             <li className="flex items-center justify-between rounded px-2 py-1">
               <span className="font-medium">Itsuki SATO</span>

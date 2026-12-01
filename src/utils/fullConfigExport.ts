@@ -9,6 +9,7 @@ import { logSystem, SOURCE } from './systemLog';
 import type { AiCalibration, VoltageMode } from '../types';
 import { sanitizeAiCalibration } from './calibration';
 import { AI_CHANNELS } from '../constants';
+import { CHART_COUNT, DEFAULT_CHART_AXES, chartStorageKey } from '../hooks/useChartAxes';
 
 /** Label arrays are rendered and printed as text, so only strings get in. */
 const sanitizeLabels = (raw: unknown[]): string[] => raw.map((v) => (typeof v === 'string' ? v : ''));
@@ -225,7 +226,7 @@ export function printFullConfigReport(appVersion: string): void {
   const aiLabels = readJsonStorage<string[]>(AI_LABELS_KEY) ?? [];
   const aoLabels = readJsonStorage<string[]>(AO_LABELS_KEY) ?? [];
   const paramLabels = readJsonStorage<string[]>(PARAM_LABELS_KEY) ?? [];
-  // Same shape useChartAxes persists: { chart1: {x, y}, …, chart4: {x, y} }.
+  // Same shape useChartAxes persists: { chart1: {x, y}, …, chart8: {x, y} }.
   const chartAxes = (readJsonStorage<JsonValue>(CHART_AXES_KEY) ?? {}) as Partial<
     Record<string, { x?: unknown; y?: unknown }>
   >;
@@ -278,14 +279,14 @@ export function printFullConfigReport(appVersion: string): void {
   }
 
   let chartAxesHtml = '';
-  for (let c = 0; c < 4; c++) {
-    // The keys are chart1..chart4 (this used to read '0'..'3', which never
-    // exist, so every printed row showed a made-up default). Fallback matches
-    // useChartAxes' DEFAULT_CHART_AXES.
-    const stored = chartAxes[`chart${c + 1}`];
+  for (let c = 0; c < CHART_COUNT; c++) {
+    // The keys are chart1..chart8 (this used to read '0'..'3', which never
+    // exist, so every printed row showed a made-up default). Fallback is
+    // useChartAxes' own DEFAULT_CHART_AXES.
+    const stored = chartAxes[chartStorageKey(c)];
     const sel = {
-      x: typeof stored?.x === 'string' ? stored.x : 'time',
-      y: typeof stored?.y === 'string' ? stored.y : `raw_${String(c).padStart(2, '0')}`,
+      x: typeof stored?.x === 'string' ? stored.x : DEFAULT_CHART_AXES[c].x,
+      y: typeof stored?.y === 'string' ? stored.y : DEFAULT_CHART_AXES[c].y,
     };
     chartAxesHtml += `
       <tr>
