@@ -73,6 +73,8 @@ import {
   saveParamFreeLabels,
 } from './utils/calibration';
 import { createTsvWriter, type TsvSink } from './utils/tsvExport';
+import { createTsvMetaHeader } from './utils/tsvFormat';
+import { collectTsvInfoLines, emptyClientHints, resolveClientHints } from './utils/tsvEnvironment';
 import { foldDataBufferHalf } from './modbus_simple_plotter';
 import {
   discardRecoveredRun,
@@ -824,6 +826,14 @@ function App() {
   const lastPollRatePublishRef = useRef(0);
   const [actualPollIntervalMs, setActualPollIntervalMs] = useState(0);
   const voltageConfigRef = useRef<VoltageMode[]>(voltageConfig);
+  // Resolved once at mount: Start Save must not await anything before the
+  // file picker, or the click's user activation can lapse.
+  const clientHintsRef = useRef(emptyClientHints());
+  useEffect(() => {
+    let alive = true;
+    void resolveClientHints().then((hints) => { if (alive) clientHintsRef.current = hints; });
+    return () => { alive = false; };
+  }, []);
 
   const handleMenuSelect = (item: string) => {
     if (item === 'calibration') {
@@ -2307,6 +2317,14 @@ function App() {
           // polling schedule has drifted; resync from now.
           idealScheduleRef.current = 0;
         },
+        () => createTsvMetaHeader({
+          appVersion: `v${import.meta.env.VITE_APP_VERSION ?? 'unknown'}`,
+          info: collectTsvInfoLines(clientHintsRef.current, shouldUsePolyfill ? 'WebUSB' : 'WebSerial'),
+          aiCalibration: aiCalibrationRef.current,
+          aiLabels: aiFreeLabels,
+          aoLabels: aoFreeLabels,
+          paramLabels: paramFreeLabels,
+        }),
       );
       // The device can go away while the picker is open (cable pulled →
       // handleDisconnect, which found no writer to close). Starting the save

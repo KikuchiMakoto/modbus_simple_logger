@@ -219,7 +219,9 @@ self.onmessage = async (event: MessageEvent<TsvWorkerRequest>) => {
         aoChannels = msg.aoChannels;
         paramChannels = msg.paramChannels;
         stream = await msg.fileHandle.createWritable();
-        const header = createTsvHeader(aiChannels, aoChannels, paramChannels);
+        // BOM first: Excel otherwise opens UTF-8 as the ANSI code page and the
+        // user's own labels (often Japanese) in the header come out garbled.
+        const header = '﻿' + msg.metaHeader + createTsvHeader(aiChannels, aoChannels, paramChannels);
         await stream.write(header);
         await openMirror(msg.fileHandle.name);
         mirrorPendingHeader = header;

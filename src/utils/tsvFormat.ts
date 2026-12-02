@@ -108,3 +108,83 @@ export function formatTsvRow(
 
   return parts.join('\t') + '\n';
 }
+
+/**
+ * Lines of the metadata block, `# START_HEADER` and `# END_HEADER` included.
+ * Fixed: a reader may index the block by line, so adding a line means
+ * retiring one, not growing the block.
+ */
+export const TSV_META_ROWS = 16;
+
+/** `[key, cells]` — one `# key<TAB>cell<TAB>…` line, as many cells as given. */
+export type MetaInfoLine = readonly [key: string, cells: readonly (string | number)[]];
+
+/**
+ * The run's settings, snapshotted at Start Save. Calibration or labels
+ * changed during the run are not reflected — the raw columns are always
+ * recorded, so phy can be recomputed from the coefficients here.
+ */
+export interface TsvMetaHeader {
+  appVersion: string;
+  /**
+   * Lines written after the version: what the browser can tell about the
+   * machine (in place of Host / User) and the build toolchain (the web
+   * counterpart of a native app's C++ / Qt / Compiler).
+   */
+  info: readonly MetaInfoLine[];
+  aiCalibration: readonly { a: number; b: number; c: number }[];
+  aiLabels: readonly string[];
+  aoLabels: readonly string[];
+  paramLabels: readonly string[];
+}
+
+/** One cell: tabs/newlines would break the row, so they become spaces. */
+function metaCell(value: string | number): string {
+  return String(value).replace(/[\t\r\n]+/g, ' ');
+}
+
+function metaLine(key: string, values: readonly (string | number)[]): string {
+  return values.length === 0
+    ? `# ${key}\n`
+    : `# ${key}\t${values.map(metaCell).join('\t')}\n`;
+}
+
+/** `NN:name`, or `NN:none` for an unlabelled channel (as DigitShowModbus writes it). */
+function labelCells(labels: readonly string[]): string[] {
+  return labels.map((label, i) => {
+    const name = label.trim();
+    return `${i.toString().padStart(2, '0')}:${name === '' ? 'none' : name}`;
+  });
+}
+
+/**
+ * Metadata block written above the column-name row, in the shape of
+ * DigitShowModbus: `# START_HEADER` … `# END_HEADER`, `# key<TAB>values`,
+ * TSV_META_ROWS lines in all. Skippable with `comment='#'` (pandas): data
+ * rows never contain '#'.
+ *
+ * The `# label` line has one cell per data column after `timestamp`, in the
+ * same order (raw / phy / vlt of a channel share its one label), so cell n of
+ * that line names column n of the data.
+ *
+ * Numbers use String() (shortest round-trip of the double), never toFixed: a
+ * rounded coefficient here would not reproduce the phy columns.
+ */
+export function createTsvMetaHeader(meta: TsvMetaHeader): string {
+  const ai = labelCells(meta.aiLabels);
+  const lines = [
+    '# START_HEADER\n',
+    metaLine('ModbusSimpleLogger', [meta.appVersion]),
+    ...meta.info.map(([key, cells]) => metaLine(key, cells)),
+    metaLine('AI.Cal.a', meta.aiCalibration.map((c) => c.a)),
+    metaLine('AI.Cal.b', meta.aiCalibration.map((c) => c.b)),
+    metaLine('AI.Cal.c', meta.aiCalibration.map((c) => c.c)),
+    metaLine('label', [...ai, ...ai, ...ai, ...labelCells(meta.aoLabels), ...labelCells(meta.paramLabels)]),
+    '# END_HEADER\n',
+  ];
+  if (lines.length !== TSV_META_ROWS) {
+    throw new Error(`TSV header has ${lines.length} lines (must be ${TSV_META_ROWS})`);
+  }
+  return lines.join('');
+}
+

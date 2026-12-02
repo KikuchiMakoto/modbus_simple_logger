@@ -145,6 +145,8 @@ class TsvWorkerWriter implements TsvSink {
  *   On Android the picker is a separate system activity that backgrounds — and
  *   may freeze — the page for as long as it is open, so callers use this to
  *   bracket work that must not be in flight meanwhile.
+ * @param metaHeader - Builds the metadata block written above the column
+ *   names; called once the picker has closed
  * @returns TsvSink instance (header already written)
  * @throws Error if File System Access API is not supported, the user cancels,
  *   or the worker fails to open the file
@@ -158,6 +160,7 @@ export async function createTsvWriter(
   flushMaxRows: number = 0,
   onError: TsvNoticeHandler = () => {},
   onPickerSettled: () => void = () => {},
+  metaHeader: () => string = () => '',
 ): Promise<TsvSink> {
   if (!('showSaveFilePicker' in window)) {
     throw new Error('File System Access API not supported in this browser');
@@ -195,6 +198,9 @@ export async function createTsvWriter(
     paramChannels,
     physicalPrecision,
     flushMaxRows,
+    // Built after the picker closes, so it describes the settings the first
+    // row is actually recorded with.
+    metaHeader: metaHeader(),
   };
 
   // Wait for the worker to open the file and write the header before returning.
