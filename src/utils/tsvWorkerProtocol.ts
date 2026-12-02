@@ -17,6 +17,8 @@ export interface TsvInitMessage {
   physicalPrecision: number;
   /** Buffered-row count that triggers a flush (0 disables the row-count flush). */
   flushMaxRows: number;
+  /** Preformatted `# START_HEADER` … `# END_HEADER` block ('' for none). */
+  metaHeader: string;
 }
 
 /** main → worker: append one data row (numeric arrays are structured-cloned). */
