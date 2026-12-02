@@ -90,7 +90,8 @@ src/
     ├── tsvExport.ts                 # TSV ライターの主スレッド側（ファイルピッカー + Worker プロキシ）
     ├── opfsRecoveryShared.ts        # OPFS ミラーの命名規約（Worker と主スレッドで共有）
     ├── opfsRecovery.ts              # 起動時の残存ミラー検出・ダウンロード・削除（主スレッド側）
-    ├── tsvFormat.ts                 # TSV ヘッダー／行整形の純粋関数（Worker が使用）
+    ├── tsvFormat.ts                 # TSV ヘッダー／行整形の純粋関数（Worker が使用）。`createTsvMetaHeader` は `# START_HEADER` ブロック
+    ├── tsvEnvironment.ts            # TSV ヘッダーの環境情報（Platform・Browser・UserAgent・Transport・ビルド版）の収集
     ├── tsvWorkerProtocol.ts         # TSV Worker とのメッセージ型定義
     ├── renderBackend.ts             # 描画バックエンド情報（WebGL2 GPU / Canvas2D CPU フォールバック）の共有ストア。ModbusSimplePlotter が報告し、Application Info の「Chart Renderer」行と App の再描画間隔制御が使用
     ├── backgroundTimer.ts           # timerWorker の主スレッド側（setBackgroundTimeout / Interval / clearBackgroundTimer）
@@ -294,6 +295,7 @@ ScriptRunner が実行するのは Python (Pyodide) のみ。以下は言語が�
 - **表示バッファ**: `App.tsx` の `dataBufferRef` に `Float32Array` を含む `DataPoint[]` を保持。非保存時は直近600点、保存時は Origami 折り畳みで上限65536点。リロードで消える
   - `DataPoint` に `seq` 連番を付与（テスト検証・データ整合性）
 - **TSV**: File System Access API（`showSaveFilePicker`）でストリーミング書き出し。**整形・バッファ・`join()`・`write()` は `tsvWriterWorker.ts`（Web Worker）が担当**し、主スレッドには `showSaveFilePicker()` のユーザージェスチャだけを残す（高サンプリング時のフラッシュヒッチ回避）
+  - **列名行の上にメタデータブロックを書く**（`createTsvMetaHeader`。DigitShowModbus と同じ `# START_HEADER` … `# END_HEADER` / `# key<TAB>値…` 形式で、各行のセル数は値の数だけ＝空セルで埋めない。ファイル先頭は UTF-8 BOM — 日本語ラベルを Excel で化けさせないため）。**ブロックはマーカー込みで16行固定**（`TSV_META_ROWS`。増減すると throw。足すなら何かを退役させる）。順序: ModbusSimpleLogger（版）→ Platform（OS・版・arch）→ Browser → UserAgent → Transport（WebSerial / WebUSB）→ TypeScript → React → Vite → Bun → Pyodide → AI.Cal.a → b → c → label。機械側は外側から内側へ、ビルド側は DigitShow の C++ / Qt / Compiler と同じ「言語 → フレームワーク → バンドラ → ランタイム」順。Host・User はページから取れないので Platform / Browser / UserAgent で機体を識別する（`utils/tsvEnvironment.ts`。取れない値は空セルで、Start Save を失敗させないこと。UA-CH の `getHighEntropyValues` は**マウント時に1回だけ**解決しておく — Start Save でピッカーより前に await すると user activation が切れうる）。版はビルド時注入の実インストール版（`VITE_DEP_VERSIONS`）。Bun の版は vite.config.ts が `npm_config_user_agent`（`bun run` が子プロセスへ渡す）から読む — vite 本体は shebang で Node 上で走るので `process.versions.bun` は通常無い。**`# label` 行は `timestamp` を除くデータ列と1対1**（キーを含めて列名行と同じ73セル。raw / phy / vlt は ch の1つのラベルを共有）、書式は `NN:名前`、空は `NN:none`。**保存開始時点のスナップショット**であり、保存中の校正・ラベルの変更は反映されない（raw 列が常にあるので phy は再計算できる）。係数は `toFixed` で丸めず `String()` で書くこと — 丸めると phy 列を再現できない。セル内のタブ/改行は空白へ置換する
   - 列順は `timestamp` / `ai_raw_*` / `ai_phy_*` / `ai_vlt_*` / `ao_raw_*` / `par_*`（AI 系3ブロックが隣接）。**`seq` 列は無い**（`seq` はインメモリの `DataPoint` 専用）
   - フラッシュは `TSV_FLUSH_MAX_ROWS`(500行) と `TSV_FLUSH_INTERVAL_MS`(60s) の**早い方**
   - `ai_phy_*` / `ai_vlt_*` は `parseFloat(v.toFixed(physicalPrecision))` で丸め＋末尾ゼロ除去（ファイルサイズ削減）。`ai_raw_*` は `formatFloat32`（i16t では整数がそのまま出てバイト同一、f32t では最短の正確な小数）、`ao_raw_*` は `toString()` の整数（整数 mV なので）。**`par_*` だけは `formatFloat32`**（`physicalPrecision` を掛けない。理由は Param Editor の項）

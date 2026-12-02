@@ -146,6 +146,15 @@ export default defineConfig(({ command, isPreview }) => ({
     'import.meta.env.VITE_APP_NAME': JSON.stringify(pkg.name),
     'import.meta.env.VITE_PYODIDE_VERSION': JSON.stringify(pyodidePkg.version),
     'import.meta.env.VITE_DEP_VERSIONS': JSON.stringify(JSON.stringify(DEP_VERSIONS)),
+    // Bun that drove this build (the TSV header's "Bun" line; the launcher exe
+    // is built by the same Bun). vite itself runs on Node via its shebang, so
+    // process.versions.bun is usually absent — but `bun run` passes
+    // `npm_config_user_agent=bun/<ver> …` down to its children. '' otherwise.
+    'import.meta.env.VITE_BUN_VERSION': JSON.stringify(
+      process.versions.bun
+        ?? /^bun\/(\S+)/.exec(process.env.npm_config_user_agent ?? '')?.[1]
+        ?? '',
+    ),
     // Provide globalThis for CommonJS dependencies referencing Node's `global`.
     global: 'globalThis',
     // react-draggable (via react-rnd) gates its debug logging on
