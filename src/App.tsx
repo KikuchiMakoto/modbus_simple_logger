@@ -129,23 +129,15 @@ import { useChartAxes } from './hooks/useChartAxes';
 import { useScriptRunner } from './hooks/useScriptRunner';
 import { useKeepAwake } from './hooks/useKeepAwake';
 import { useUnloadGuard } from './hooks/useUnloadGuard';
-import { webUsbSerial } from './modbus/webusbSerial';
+import { isDisconnectOf, selectTransport } from './modbus/transport';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 
-function isMobileDevice(): boolean {
-  const userAgent = navigator.userAgent.toLowerCase();
-  const mobileKeywords = ['android', 'webos', 'iphone', 'ipad', 'ipod', 'blackberry', 'windows phone', 'mobile'];
-  const isMobileUA = mobileKeywords.some(keyword => userAgent.includes(keyword));
-  const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-  const isSmallScreen = window.innerWidth <= 768;
-  return isMobileUA || (isTouchDevice && isSmallScreen);
-}
-
-const shouldUsePolyfill = isMobileDevice() || !('serial' in navigator);
-const serial: Serial = shouldUsePolyfill ? webUsbSerial as unknown as Serial : navigator.serial;
+// Chosen once at load, by capability and OS (see modbus/transport.ts).
+const transport = selectTransport(navigator);
+const serial = transport.serial;
 
 // GP8403 full scale. AO state is held in millivolts, so this is both the write
 // clamp and the 100% mark of the AO card's level meter — one constant, so the
@@ -1905,7 +1897,7 @@ function App() {
         slaveId,
         serialSettings,
         serial,
-        shouldUsePolyfill,
+        transport.usesWebUsb,
       );
       pendingClient = client;
       await client.connect();
@@ -2083,10 +2075,8 @@ function App() {
 
     if (typeof serial.addEventListener === 'function') {
       const onSerialDisconnect = (event: Event) => {
-        const disconnectedPort = (event as { port?: SerialPort }).port;
-        const connectedPort = clientRef.current?.getPort();
-        if (!connectedPort) return;
-        if (disconnectedPort && disconnectedPort !== connectedPort) return;
+        // Only the active port's unplug ends the run (see isDisconnectOf).
+        if (!isDisconnectOf(event, serial, clientRef.current?.getPort())) return;
         console.warn('[App] Web Serial disconnect event received for active port');
         logSystem('WARN', SOURCE.link, 'Physical cable disconnect event received from Web Serial API');
         void handleDisconnect();
@@ -2319,7 +2309,7 @@ function App() {
         },
         () => createTsvMetaHeader({
           appVersion: `v${import.meta.env.VITE_APP_VERSION ?? 'unknown'}`,
-          info: collectTsvInfoLines(clientHintsRef.current, shouldUsePolyfill ? 'WebUSB' : 'WebSerial'),
+          info: collectTsvInfoLines(clientHintsRef.current, transport.name),
           aiCalibration: aiCalibrationRef.current,
           aiLabels: aiFreeLabels,
           aoLabels: aoFreeLabels,
