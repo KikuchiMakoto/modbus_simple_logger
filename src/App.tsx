@@ -94,7 +94,7 @@ import {
   reportError,
   SOURCE,
 } from './utils/systemLog';
-import { setUpdateChecksSuspended } from './utils/swUpdate';
+import { setUpdateChecksSuspended, setUpdateScriptRunning } from './utils/swUpdate';
 import { runAtPriority } from './utils/taskPriority';
 import { useRenderBackend } from './utils/renderBackend';
 import {
@@ -102,6 +102,7 @@ import {
   setBackgroundInterval,
   setBackgroundTimeout,
 } from './utils/backgroundTimer';
+import { UpdateBadge } from './components/UpdateBadge';
 import { ChartPanel } from './components/ChartPanel';
 import { CalibrationPanel } from './components/CalibrationPanel';
 import { CollapseButton } from './components/CollapseButton';
@@ -1862,11 +1863,12 @@ function App() {
   const handleConnect = async () => {
     if (connectInProgressRef.current || disconnectInProgressRef.current) return;
     connectInProgressRef.current = true;
-    // Suspend update prompts for the connect itself, not only once `connected`
-    // commits: an update that finishes installing while the port picker and the
-    // AO sync are in flight would otherwise pop a blocking confirm() the moment
-    // the session starts. The [connected] effect takes over after success; the
-    // finally below lifts it if the connect did not happen.
+    // Suspend update checks — and defer any update/first-install reload — for
+    // the connect itself, not only once `connected` commits: a controller
+    // change while the port picker and the AO sync are in flight would
+    // otherwise reload the page out from under the session it is starting.
+    // The [connected] effect takes over after success; the finally below lifts
+    // it if the connect did not happen.
     setUpdateChecksSuspended(true);
     console.info('[App] handleConnect start', {
       slaveId,
@@ -2126,6 +2128,13 @@ function App() {
   // Applying a PWA update reloads the page, which would drop the port and stop
   // the measurement — so no update check runs at all while a device is
   // connected (neither the periodic background one nor the App Info button).
+  // A running script is killed by a reload just the same: an update that lands
+  // here mid-run (first install finishing, Update pressed in another window)
+  // waits until it stops — see utils/swUpdate.ts.
+  useEffect(() => {
+    setUpdateScriptRunning(scriptRunner.scriptRunning);
+  }, [scriptRunner.scriptRunning]);
+
   useEffect(() => {
     setUpdateChecksSuspended(connected);
   }, [connected]);
@@ -2501,6 +2510,9 @@ function App() {
                 becomes the only item on its own line and would otherwise sit at
                 the left edge, away from the window controls it belongs with. */}
             <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+              {/* A downloaded new version. Only ever shown disconnected, so
+                  it takes no header width during a run. */}
+              <UpdateBadge busy={connected || scriptRunner.scriptRunning} />
               {/* Connect is a button; Disconnect is a swipe. They are not
                       the same kind of action: connecting is recoverable by
                       clicking again, while disconnecting mid-run drops the link

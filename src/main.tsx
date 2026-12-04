@@ -124,7 +124,7 @@ if (rootElement) {
   );
 }
 
-// Service Worker registration + the consent-gated update flow (and, in launcher
+// Service Worker registration + the Update-badge update flow (and, in launcher
 // mode, the unregistration of any leftover SW) live in utils/swUpdate.ts, which
 // App Info's "Check for Updates" button reuses for its check.
 setupServiceWorker();

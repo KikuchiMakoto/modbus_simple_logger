@@ -1,24 +1,35 @@
-// Service Worker registration and the consent-gated update flow (PWA only).
+// Service Worker registration and the update flow (PWA only).
 //
-// Update prompts are deliberately restricted to *explicit* checks: the one run
-// right after startup and the "Check for Updates" button in App Info. A new
-// version found by the periodic background check installs silently and parks in
-// `waiting` — it never interrupts a running measurement with a confirm dialog.
-// The next explicit check picks that waiting worker up and prompts for it.
+// A new version never interrupts anything. Whatever finds it — the startup
+// check, the silent 60 s periodic check, the App Info button or the browser's
+// own update job — installs it and parks it in `waiting` (sw.js does not call
+// skipWaiting on install). The waiting worker is then published to a small
+// store that the header's Update badge (components/UpdateBadge.tsx) reads; the
+// switch happens only when the user presses that badge. No modal dialog: the
+// confirm() this replaced froze the main thread — and with it polling — and
+// asked at every launch a question whose "no" did not stick anyway (below).
+//
+// Declining is "not now", not "never": the browser activates a waiting worker
+// on its own once every window of the app is closed, so the next launch runs
+// the new version. That is ordinary PWA behaviour and deliberately kept — the
+// badge only lets a long session switch earlier.
 //
 // While a device is connected no check runs at all (see
-// setUpdateChecksSuspended): the only thing an update can offer mid-session is
-// a reload that would drop the serial connection and stop the measurement.
+// setUpdateChecksSuspended), and the badge is hidden: the only thing an update
+// can offer mid-session is a reload that would drop the serial connection and
+// stop the measurement.
+import { useSyncExternalStore } from 'react';
 import { isLauncherServed } from './appMode';
+import { logSystem, SOURCE } from './systemLog';
 
 export type UpdateCheckResult =
   /** No Service Worker in this context (launcher mode, unsupported browser, registration failed). */
   | 'unsupported'
   /** Checks are paused because a device is connected. */
   | 'suspended'
-  /** A ready new version was found; the confirm prompt is up. */
-  | 'prompted'
-  /** A new version is being downloaded; the prompt follows once it is installed. */
+  /** A ready new version is waiting; the header's Update badge offers it. */
+  | 'available'
+  /** A new version is being downloaded; the badge appears once it is installed. */
   | 'downloading'
   /** Already running the newest version. */
   | 'up-to-date'
@@ -43,16 +54,75 @@ let checksSuspended = false;
 /** Pause every update check (App calls this with the device connection state). */
 export function setUpdateChecksSuspended(suspended: boolean) {
   checksSuspended = suspended;
+  reloadIfIdle();
 }
 
-const currentVersion: string | undefined = import.meta.env.VITE_APP_VERSION;
+// A window that is connecting/connected (checksSuspended) or running a script
+// must not reload. The badge already hides in that state, but a controller
+// change can still reach this window: the first install finishing mid-session,
+// or Update pressed in another window of the app (activation is
+// registration-wide). The app is run in one window as a rule, so there is no
+// cross-window negotiation — only this safety net: a busy window defers the
+// reload until it goes idle.
+let scriptRunning = false;
+let reloadPending = false;
+const reloadBlocked = () => checksSuspended || scriptRunning;
+const reloadIfIdle = () => {
+  if (reloadPending && !reloadBlocked()) window.location.reload();
+};
+
+/** App reports whether a script is running (defers an update reload, like a connection). */
+export function setUpdateScriptRunning(running: boolean) {
+  scriptRunning = running;
+  reloadIfIdle();
+}
 
 let registrationPromise: Promise<ServiceWorkerRegistration> | null = null;
+
+// --- Available-update store -------------------------------------------------
+// Module-level (like utils/renderBackend.ts) so the badge subscribes on its
+// own. App must not: every publish would re-render the whole page.
+
+export type AvailableUpdate = {
+  /** Version of the waiting build, or null for SWs too old to answer GET_VERSION. */
+  version: string | null;
+};
+
+let availableWorker: ServiceWorker | null = null;
+let available: AvailableUpdate | null = null;
+const listeners = new Set<() => void>();
+
+const publish = (worker: ServiceWorker | null, next: AvailableUpdate | null) => {
+  availableWorker = worker;
+  available = next;
+  for (const listener of listeners) listener();
+};
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+/** The new version waiting to be applied, or null. */
+export function useAvailableUpdate(): AvailableUpdate | null {
+  return useSyncExternalStore(subscribe, () => available, () => null);
+}
+
+/**
+ * Switch to the waiting version (the Update badge). sw.js activates on
+ * SKIP_WAITING, and the controllerchange listener below reloads the page.
+ */
+export function applyUpdate() {
+  if (checksSuspended) return;
+  availableWorker?.postMessage({ type: 'SKIP_WAITING' });
+}
 
 // Ask a (waiting) Service Worker which app version it was built from.
 // sw.js answers GET_VERSION on the transferred MessageChannel port; SWs
 // built before that handler existed never reply, so time out and fall
-// back to a version-less prompt rather than hanging.
+// back to a version-less badge rather than hanging.
 const queryWorkerVersion = (worker: ServiceWorker): Promise<string | null> =>
   new Promise((resolve) => {
     const timer = window.setTimeout(() => resolve(null), 500);
@@ -64,72 +134,44 @@ const queryWorkerVersion = (worker: ServiceWorker): Promise<string | null> =>
     worker.postMessage({ type: 'GET_VERSION' }, [channel.port2]);
   });
 
-// Every version switch requires explicit user consent. sw.js deliberately
-// does NOT call skipWaiting() during install, so a new version parks in
-// `waiting` while the current version keeps serving with its cache intact;
-// activation (old cache deleted + clients claimed) only happens once we post
-// SKIP_WAITING here. Declining leaves the worker waiting: this session keeps
-// running the current version in full, and the prompt reappears on the next
-// launch or on the next press of the App Info "Check for Updates" button.
-const promptAndActivate = async (worker: ServiceWorker) => {
-  const newVersion = await queryWorkerVersion(worker);
-  // Re-checked after the (up to 500 ms) version query: a Connect made while it
-  // was in flight must not get a blocking confirm() as its first event.
-  if (checksSuspended) return;
-  const versionInfo = newVersion && currentVersion ? ` (v${currentVersion} → v${newVersion})` : '';
-  const shouldActivate = window.confirm(
-    `A new version of the app is available${versionInfo}. Update and reload now?\n\n` +
-    'Warning: Reloading will stop any active measurement.'
-  );
-  if (shouldActivate) {
-    worker.postMessage({ type: 'SKIP_WAITING' });
-  }
-};
+// Workers already handed to offerWaiting, so the startup path, the periodic
+// check and updatefound do not each attach listeners to the same one.
+const offered = new WeakSet<ServiceWorker>();
 
-// One prompt at a time: the waiting branch and an `installed` statechange can
-// otherwise stack two confirms for the same update. A declined prompt clears
-// the flag, so a later explicit check asks again about the same worker.
-let promptInFlight = false;
-const promptOnce = (worker: ServiceWorker) => {
-  // A download adopted by a check made before Connect can finish installing
-  // mid-session. A confirm() then would freeze the main thread (and with it
-  // polling) and offer a reload that ends the run. Leave the worker waiting:
-  // the next explicit check offers it through the `registration.waiting` path.
-  if (promptInFlight || checksSuspended) return;
-  promptInFlight = true;
-  void promptAndActivate(worker).finally(() => {
-    promptInFlight = false;
+// Publish a worker that has finished installing. Only meaningful when this page
+// is SW-controlled — with no controller the worker activates on its own
+// (first-install path) and there is nothing to apply.
+const offerWaiting = (worker: ServiceWorker) => {
+  if (!navigator.serviceWorker.controller) return;
+  if (offered.has(worker)) return;
+  offered.add(worker);
+  // A newer build superseding this one makes it redundant; drop the badge
+  // rather than offer a worker that can no longer activate.
+  worker.addEventListener('statechange', () => {
+    if (worker.state === 'redundant' && worker === availableWorker) publish(null, null);
+  });
+  void queryWorkerVersion(worker).then((version) => {
+    if (worker.state !== 'installed') return;
+    publish(worker, { version });
   });
 };
 
-// Prompt as soon as `worker` is installed (i.e. fully precached and safe to
-// activate). Only relevant when this page is SW-controlled — with no
-// controller the worker activates on its own (first-install path, nothing to
-// lose) and there is nothing to consent to.
-const promptWhenInstalled = (worker: ServiceWorker) => {
-  if (!navigator.serviceWorker.controller) return;
+// Offer `worker` as soon as it is installed (i.e. fully precached and safe to
+// activate).
+const offerWhenInstalled = (worker: ServiceWorker) => {
   if (worker.state === 'installed') {
-    promptOnce(worker);
+    offerWaiting(worker);
     return;
   }
   worker.addEventListener('statechange', () => {
-    if (worker.state !== 'installed' || !navigator.serviceWorker.controller) return;
-    promptOnce(worker);
+    if (worker.state === 'installed') offerWaiting(worker);
   });
 };
-
-// Open only while an *explicit* check (startup / App Info button) is running
-// its `registration.update()`. `updatefound` fires synchronously inside that
-// call, so a worker discovered by the silent periodic check — or by the
-// browser's own update check — is installed without ever being adopted for a
-// prompt.
-let explicitCheckRunning = false;
 
 const attachUpdateFound = (registration: ServiceWorkerRegistration) => {
   registration.addEventListener('updatefound', () => {
     const newWorker = registration.installing;
-    if (!newWorker || !explicitCheckRunning) return;
-    promptWhenInstalled(newWorker);
+    if (newWorker) offerWhenInstalled(newWorker);
   });
 };
 
@@ -143,41 +185,32 @@ const runUpdateCheck = async (): Promise<UpdateCheckResult> => {
     return 'unsupported';
   }
 
-  // A new version left waiting by an earlier check (declined prompt, or the
-  // silent periodic check): ask about it now, no network round trip needed.
+  // Already downloaded by an earlier (e.g. periodic) check: no round trip.
   if (registration.waiting && navigator.serviceWorker.controller) {
-    promptOnce(registration.waiting);
-    return 'prompted';
+    offerWaiting(registration.waiting);
+    return 'available';
   }
-
-  // An install already in flight (started by the periodic check): adopt it so
-  // its completion prompts instead of parking silently.
   if (registration.installing) {
-    promptWhenInstalled(registration.installing);
+    offerWhenInstalled(registration.installing);
     return 'downloading';
   }
 
-  explicitCheckRunning = true;
   try {
     await registration.update();
   } catch (error) {
     console.warn('SW update check failed:', error);
     return 'failed';
-  } finally {
-    explicitCheckRunning = false;
   }
 
-  // Adopt whatever this check surfaced. `updatefound` normally fires (and
-  // adopts) inside update() above, but a worker discovered by the browser's own
-  // update job — one running concurrently with ours — can land here instead;
-  // promptOnce keeps a single confirm either way.
+  // `updatefound` normally fires (and is handled) inside update() above; these
+  // also cover a worker found by the browser's own concurrent update job.
   if (registration.installing) {
-    promptWhenInstalled(registration.installing);
+    offerWhenInstalled(registration.installing);
     return 'downloading';
   }
   if (registration.waiting && navigator.serviceWorker.controller) {
-    promptOnce(registration.waiting);
-    return 'prompted';
+    offerWaiting(registration.waiting);
+    return 'available';
   }
   return 'up-to-date';
 };
@@ -185,8 +218,8 @@ const runUpdateCheck = async (): Promise<UpdateCheckResult> => {
 let checkInFlight: Promise<UpdateCheckResult> | null = null;
 
 /**
- * Run the startup update check on demand (App Info "Check for Updates"):
- * identical flow, identical consent prompt. Concurrent calls share one check.
+ * Run an update check on demand (startup, App Info "Check for Updates").
+ * Concurrent calls share one check.
  */
 export function checkForAppUpdate(): Promise<UpdateCheckResult> {
   if (!swAvailable) return Promise.resolve('unsupported');
@@ -251,14 +284,15 @@ export function setupServiceWorker() {
         attachUpdateFound(registration);
         settleRegistration(registration);
 
-        // The startup check — the only automatic prompt path.
+        // A version left waiting by an earlier session is offered right away,
+        // then the startup check looks for anything newer.
+        if (registration.waiting) offerWaiting(registration.waiting);
         void checkForAppUpdate();
 
-        // Periodically check for SW updates (every 60 seconds). Silent by
-        // design: anything found here installs and parks in `waiting` so the
-        // next explicit check can offer it without a download wait. Skipped
-        // entirely while a device is connected — no downloads competing with a
-        // running measurement.
+        // Periodically check for SW updates (every 60 seconds). Anything found
+        // installs, parks in `waiting` and lights the Update badge — which
+        // interrupts nothing. Skipped entirely while a device is connected: no
+        // downloads competing with a running measurement.
         const updateInterval = window.setInterval(() => {
           if (checksSuspended) return;
           registration.update().catch((err) => {
@@ -277,16 +311,37 @@ export function setupServiceWorker() {
       });
   });
 
-  // Reload the page when a new SW takes over. Activation is consent-gated
-  // above (or happens on the very first install, where nothing can be
-  // interrupted), so by the time controllerchange fires the reload has
-  // already been approved — never prompt here: the old cache is gone at
-  // this point, and declining would leave the page running a half-broken
-  // version.
-  let refreshing = false;
+  // Reload the page when a new SW takes over — but never under a live session.
+  //
+  // - Update: activation follows the Update badge, so the reload was asked for.
+  //   Never prompt here: the old shell cache is gone at this point, and
+  //   declining would leave the page running a half-broken version. If this
+  //   window is busy anyway (the badge was pressed in another window), defer.
+  // - First install: the page was loaded from the network without the SW's
+  //   COOP/COEP headers, so the reload is what turns on Script Runner
+  //   (crossOriginIsolated). Nothing was deleted, so it can wait: the precache
+  //   finishes tens of seconds to minutes after the first paint on a mobile
+  //   link, and a user who pressed Connect meanwhile must not be cut off.
+  // Tracked per event, not captured once: after a first install that skipped
+  // its reload (page already isolated, e.g. served with COOP/COEP by vite
+  // preview), the page IS controlled, and a later controllerchange is an update.
+  let controlled = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (refreshing) return;
-    refreshing = true;
+    const hadController = controlled;
+    controlled = true;
+    if (reloadPending) return;
+    if (!hadController && window.crossOriginIsolated) return;
+    reloadPending = true;
+    if (reloadBlocked()) {
+      logSystem(
+        'INFO',
+        SOURCE.app,
+        hadController
+          ? 'A new version was activated in another window — this window reloads after Disconnect / script stop.'
+          : 'Offline install finished — the app reloads after Disconnect / script stop to enable Script Runner.',
+      );
+      return;
+    }
     window.location.reload();
   });
 }
