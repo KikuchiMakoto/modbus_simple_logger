@@ -13,6 +13,7 @@ import { setupServiceWorker } from './utils/swUpdate';
 import { initUiScale } from './utils/uiScale';
 import { isOriginEphemeral, isSupportedBrowser } from './utils/appMode';
 import { logSystem, SOURCE } from './utils/systemLog';
+import { noteVersionChange } from './utils/versionNotice';
 
 // Before the first render, not from inside a component: restoring the stored UI
 // scale after mount would paint one frame at 100% and reflow the entire page.
@@ -29,6 +30,10 @@ if (isOriginEphemeral()) {
     'Launcher port 8376 was busy — serving on a random port. Settings will NOT be kept after closing. Free port 8376 and restart.',
   );
 }
+
+// One System Log line on the first run of a different version (updates apply
+// without a dialog, so this is where "what happened" is recorded).
+noteVersionChange(import.meta.env.VITE_APP_VERSION);
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
