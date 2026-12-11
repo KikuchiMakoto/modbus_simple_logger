@@ -1,6 +1,12 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { createHash } from 'crypto';
+import {
+  fontCacheVersion,
+  injectPrecache,
+  pyodideCacheVersion,
+  shellCacheVersion,
+  splitPrecacheFiles,
+} from './scripts/precacheManifest';
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { relative, resolve, sep } from 'path';
 
@@ -114,19 +120,17 @@ function precacheManifest(): Plugin {
       };
       walk(dist);
 
-      // Precache everything except the SW itself and source maps.
-      const manifest = files
-        .filter((f) => f !== 'sw.js' && !f.endsWith('.map'))
-        .sort();
-      const version = createHash('sha256')
-        .update(manifest.join('\n'))
-        .digest('hex')
-        .slice(0, 8);
-
-      const sw = readFileSync(swPath, 'utf-8')
-        .replace("const CACHE_VERSION = 'dev';", `const CACHE_VERSION = '${version}';`)
-        .replace("const APP_VERSION = '';", `const APP_VERSION = '${pkg.version}';`)
-        .replace('const PRECACHE_MANIFEST = [];', `const PRECACHE_MANIFEST = ${JSON.stringify(manifest)};`);
+      // The rules (what goes in which cache, how each cache is versioned, the
+      // placeholder contract with public/sw.js) live in
+      // scripts/precacheManifest.ts, where tests pin them.
+      const groups = splitPrecacheFiles(files);
+      const sw = injectPrecache(readFileSync(swPath, 'utf-8'), {
+        groups,
+        shellVersion: shellCacheVersion(groups.shell, (f) => readFileSync(resolve(dist, f))),
+        pyodideVersion: pyodideCacheVersion(pyodidePkg.version),
+        fontVersion: fontCacheVersion(groups.fonts),
+        appVersion: pkg.version,
+      });
       writeFileSync(swPath, sw);
     },
   };

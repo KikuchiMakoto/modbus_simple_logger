@@ -7,6 +7,7 @@
  * empty, and nothing here may fail Start Save.
  */
 import type { MetaInfoLine } from './tsvFormat';
+import type { TransportName } from '../modbus/transport';
 
 type UaBrand = { brand: string; version: string };
 type UaHigh = {
@@ -95,7 +96,7 @@ function bundledVersions(): Record<string, string> {
  * Pyodide, the optional script runtime, last.
  * @param transport - 'WebSerial' or 'WebUSB' (the CDC-ACM fallback)
  */
-export function collectTsvInfoLines(hints: ClientHints, transport: string): MetaInfoLine[] {
+export function collectTsvInfoLines(hints: ClientHints, transport: TransportName): MetaInfoLine[] {
   const deps = bundledVersions();
   return [
     ['Platform', hints.platform],

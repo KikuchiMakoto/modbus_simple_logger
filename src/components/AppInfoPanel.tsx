@@ -40,14 +40,14 @@ const LIBRARIES = [
 const APP_VERSION = import.meta.env.VITE_APP_VERSION ?? 'unknown';
 const APP_NAME = import.meta.env.VITE_APP_NAME ?? 'modbus_simple_logger';
 
-// The update itself is always confirmed by the window.confirm() prompt that the
-// check raises; these lines only report what the check found, since a button
+// The update itself is applied only from the header's Update badge (see
+// utils/swUpdate.ts); these lines only report what the check found, since a button
 // with no visible outcome reads as broken.
 const UPDATE_STATUS: Record<UpdateCheckResult, string> = {
   unsupported: 'Updates are not managed in this build.',
   suspended: 'Disconnect the device to check for updates.',
-  prompted: 'A new version is available.',
-  downloading: 'Downloading a new version… you will be asked to reload when it is ready.',
+  available: 'A new version is ready — use the Update button in the header.',
+  downloading: 'Downloading a new version… an Update button appears in the header when it is ready.',
   'up-to-date': 'You are running the latest version.',
   failed: 'Update check failed. Check your network connection.',
 };
@@ -82,7 +82,7 @@ export function AppInfoPanel({
   const blockImport = blockPrintAndImport || connected;
 
   // Same code path as the startup check (utils/swUpdate.ts): a ready new
-  // version raises the identical consent prompt, declining leaves it waiting.
+  // version lights the header's Update badge; nothing is applied from here.
   const handleCheckForUpdates = async () => {
     setChecking(true);
     setUpdateStatus(null);

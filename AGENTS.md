@@ -5,7 +5,7 @@
 ## プロジェクト概要
 
 - **React 19 + TypeScript 7 + Vite 8 + Tailwind CSS 4 + shadcn/ui** で構成された Modbus RTU ロガー SPA
-- 通信は **Web Serial API**（非対応環境では自前の WebUSB CDC-ACM 実装 `src/modbus/webusbSerial.ts` でフォールバック）
+- 通信は **Web Serial API**（非対応環境と Android では自前の WebUSB CDC-ACM 実装 `src/modbus/webusbSerial.ts`）。**選択は機能と OS で決め、画面幅やタッチ有無で決めないこと**（`src/modbus/transport.ts` の `selectTransport()`。切断イベントの「どのポートか」判定 `isDisconnectOf()` も同ファイルで、どちらも `tests/transport.test.ts` が検査。旧判定の「タッチ＋幅 768px 以下」は Windows のタッチ PC を WebUSB に落とし、usbser.sys が掴んでいるデバイスを claim できず Connect が失敗していた）
 - AI 16ch（HX711 × 8 + ADS1115 × 8）/ AO 8ch（GP8403）のポーリングと制御
 - 計測中のプレビューはメモリ上の TypedArray バッファ、保存データは TSV（File System Access API ストリーミング）で扱う
 - 自前のゼロ依存プロッタ `src/modbus_simple_plotter/`（WebGL2 インスタンス描画 ＋ Canvas2D フォールバック、M4 間引き・Origami 内包）によるリアルタイムチャート表示
@@ -41,7 +41,8 @@ src/
 ├── constants.ts                     # 一元化された定数（AI_CHANNELS, MAX_POINTS_* 等）
 ├── modbus/
 │   ├── webserialClient.ts           # Web Serial トランスポート + Modbus RTU フレーム送受信
-│   └── frameScan.ts                 # 応答フレーミングの純粋関数（scanModbusFrame）＋ ModbusExceptionError。slaveId/fc/CRC 検証と例外フレーム判定
+│   ├── frameScan.ts                 # 応答フレーミングの純粋関数（scanModbusFrame）＋ ModbusExceptionError。slaveId/fc/CRC 検証と例外フレーム判定
+│   └── transport.ts                 # トランスポート選択（selectTransport: Web Serial / Android と非対応は WebUSB。画面幅で決めない）と切断イベントのポート判定（isDisconnectOf: event.target で判定）
 ├── modbus_simple_plotter/           # ゼロ依存リアルタイムプロッタ（WebGL2 インスタンス描画 + Canvas2D 軸/フォールバック + M4 間引き/Origami）
 │   ├── index.ts                     # 公開エントリポイント
 │   ├── plotterRenderer.ts           # ModbusSimplePlotter（WebGL2/Canvas2D 描画・ソフトウェア3D自動回避・軸キャッシュ）
@@ -76,6 +77,7 @@ src/
 │   ├── InputCalibratorPanel.tsx     # Input Calibrator（実測最小二乗 / スペック計算）。CH00-15 を1ウィンドウで扱い、HX711/ADS1115 の別は ch 番号から決まる
 │   ├── InputConfigPanel.tsx         # Input Config = AI レンジ／表示モード設定（チャネルタイプ別フィルタ）
 │   ├── OutputTesterPanel.tsx        # Output Setter = AO(GP8403) の手動出力（UI 名: Output Setter。プリセット即出力＋手入力 Apply）
+│   ├── UpdateBadge.tsx              # ヘッダーの「Update vX」バッジ（waiting 中の新版を押下で適用。接続中・スクリプト実行中は非表示。ストアを自分で購読）
 │   ├── HamburgerMenu.tsx            # スライドインメニュー
 │   ├── SlideToConfirm.tsx            # スワイプ確定コントロール。誤クリックで起きては困る操作（Disconnect / Output Setter の全ch 0V / ScriptRunner の Clear）専用。ジェスチャ完了が確認そのもので、ダイアログは出さない
 │   ├── SlidePanel.tsx               # 共通スライドインパネル（HamburgerMenu 専用・backdrop アニメーション付き）
@@ -96,7 +98,8 @@ src/
     ├── renderBackend.ts             # 描画バックエンド情報（WebGL2 GPU / Canvas2D CPU フォールバック）の共有ストア。ModbusSimplePlotter が報告し、Application Info の「Chart Renderer」行と App の再描画間隔制御が使用
     ├── backgroundTimer.ts           # timerWorker の主スレッド側（setBackgroundTimeout / Interval / clearBackgroundTimer）
     ├── appMode.ts                   # 実行形態の判定（web / launcher）。launcher が index.html へ差し込む meta マーカーが唯一の根拠
-    ├── swUpdate.ts                   # SW 登録＋更新チェック（承諾ゲート付き）。main.tsx が起動時に、AppInfoPanel がボタンで呼ぶ
+    ├── swUpdate.ts                   # SW 登録＋更新チェック＋「更新あり」ストア（UpdateBadge が購読・押下時のみ適用）＋忙しい窓のリロード保留。main.tsx が起動時に、AppInfoPanel がボタンで呼ぶ
+    ├── versionNotice.ts             # 前回起動した版との比較 → System Log に `Updated` / `Downgraded` を1行（main.tsx が描画前に呼ぶ）
     ├── cookies.ts                   # 設定の永続化（localStorage 本体・Cookie は旧値の読込移行とフォールバックのみ）
     ├── uiScale.ts                   # UI 拡大率（#root の CSS zoom）。localStorage 永続・共有ストア。UiScaleControl が操作し FloatingWindow が座標補正に使う
     ├── docLanguage.ts               # Tutorial / Connector Manual の表示言語（en / ja / zh-CN / zh-TW / es / ko）。両窓で共有・localStorage 永続の共有ストア
@@ -108,7 +111,8 @@ public/
 ├── icon.svg                         # アプリアイコン（ベクター SVG。500x500 viewBox、モダンブラウザのファビコン・PWA 用）
 └── icon.png                         # アプリアイコン（512x512 PNG。SVG からラスタライズ。Apple Touch Icon やレガシーフォールバック用）
 scripts/
-└── deploy-gh-pages.ts               # `bun run deploy`。手元の dist/ を gh-pages ブランチへ orphan commit で force push
+├── deploy-gh-pages.ts               # `bun run deploy`。手元の dist/ を gh-pages ブランチへ orphan commit で force push
+└── precacheManifest.ts              # SW プリキャッシュの生成規則（3キャッシュへの振り分け・各キャッシュの版・sw.js プレースホルダ置換）。vite.config.ts の precache-manifest プラグインが使い、tests/precacheManifest.test.ts が検査
 ```
 
 ## アーキテクチャ上の重要点
@@ -310,7 +314,7 @@ ScriptRunner が実行するのは Python (Pyodide) のみ。以下は言語が�
   - **ダウンロード完了は観測できない**（`<a download>` は完了イベントを持たない）。したがって削除確認は「送信しました」と断定せず、**ユーザーがファイルを確認してから OK** を押す文言にすること。click() 直後はまだ OPFS から読み出し中であり、そこで `removeEntry()` すると救出中のファイル自身を切り落とす
 - **復旧ファイル名は `<stem>_recovered<ext>`**（`recoveredDownloadName()`、v4.1〜）。元の名前のまま返してはならない — 復旧ファイルは「その run が本来出すはずだったファイル」ではなく**クラッシュが残した残骸**であり、ページが死んだ時点でバッファに載っていた行を欠いている可能性がある。元の名前でダウンロードフォルダに置くと正常な保存と見分けが付かず、**そもそも run が失敗したこと自体に気付けない**。OPFS 側のエントリ名は `buildRecoveryName()` のまま（あちらはパースされる名前、こちらは人間だけが読む名前）
 - **2つの `confirm()` で Cancel の意味は逆**（v4.1〜）。1つ目（提示）の Cancel は**ミラーを削除する** — 名前・開始時刻・サイズを見た上で「要らない」と答えたのだから、起動の度に同じ死んだ run を出し続けるのはデータ保護ではなく催促である。2つ目（削除確認）の Cancel は**保持する** — こちらの Cancel は「ダウンロードが届いていない」の意であり、消せば救出対象そのものを壊す。**この非対称を「一貫性」を理由に揃えてはならない**。どちらもダイアログ本文に Cancel の挙動を明記すること
-- **設定永続化**: **localStorage** に JSON 保存。`utils/cookies.ts` の `readJsonStorage` / `writeJsonStorage` / `writeLocalPreference` が唯一の出入口。キー一覧は `theme_preference_v1`・`ui_scale_v1`・`chart_axes_v1`・キャリブレーション・`voltage_config_v1`・`ai_free_labels_v1` / `ao_free_labels_v1` / `param_free_labels_v1`・`scriptRunnerCode`（Python。旧 `scriptRunnerCodeBasic` / `scriptRunnerCodeLua` / `scriptRunnerLanguage` / `notificationsEnabled` / `param_startup_values_v1` は BASIC/Lua・通知機能・Param Editor の Default 列の撤去で書込みが無くなった死んだキーとして残置）・`scriptRunnerTabs`・`ai_collapsed` / `ao_collapsed` / `param_collapsed`・`doc_language_v1`
+- **設定永続化**: **localStorage** に JSON 保存。`utils/cookies.ts` の `readJsonStorage` / `writeJsonStorage` / `writeLocalPreference` が唯一の出入口。キー一覧は `theme_preference_v1`・`ui_scale_v1`・`chart_axes_v1`・キャリブレーション・`voltage_config_v1`・`ai_free_labels_v1` / `ao_free_labels_v1` / `param_free_labels_v1`・`scriptRunnerCode`（Python。旧 `scriptRunnerCodeBasic` / `scriptRunnerCodeLua` / `scriptRunnerLanguage` / `notificationsEnabled` / `param_startup_values_v1` は BASIC/Lua・通知機能・Param Editor の Default 列の撤去で書込みが無くなった死んだキーとして残置）・`scriptRunnerTabs`・`ai_collapsed` / `ao_collapsed` / `param_collapsed`・`doc_language_v1`・`last_run_version_v1`（前回起動した版。更新後の `Updated vX → vY` ログ用）
   - **Cookie は書き込みのフォールバック兼旧値の移行元**。`localStorage.setItem` が投げる環境（オリジンのサイトデータをブロックした Chrome、Safari プライベートのクォータ超過）では**素のキー**の Cookie へ退避する。したがって**読み側も必ず Cookie を見ること** — `readJsonStorage` が localStorage しか読んでいなかった頃は、この退避が書き込み専用になり、フォールバックが存在する理由そのものの状況で UI 拡大率・スクリプトのコード・折りたたみ状態が毎回消えていた（v4.5 で修正）
   - Cookie からの自動移行機能付き（読込時に localStorage へ移行し Cookie を削除）。**削除は移行が成功したときだけ**行うこと — localStorage 不通時は Cookie 自身がフォールバック先なので、無条件に消すと設定が消える
   - Cookie は**書込み不能時のフォールバック**でもある（localStorage が throw した場合のみ・3.5KB 未満のみ）。常時ミラーはしない: launcher の HTTP サーバーへ毎リクエスト送出されることになるため
@@ -319,19 +323,34 @@ ScriptRunner が実行するのは Python (Pyodide) のみ。以下は言語が�
 - **ユーザーの99%がPWAとして利用する**ため、「**PWAで確実に動く、確実に更新できること**」が本アプリの絶対条件である
   - オフライン動作や更新過渡期における白画面・ロード失敗を構造的に防ぐため、主要機能・チャート描画の**遅延ロード（React.lazy / 動的 import）は原則禁止**。全アセットを静的バンドル・プリキャッシュし、初回オフライン訪問でも完全動作を保証する
 - `sw.js` は全レスポンスに COOP/COEP ヘッダーを注入
-- **プリキャッシュ（オフライン対応の要）**: install 時に**全ビルドアセット**（ハッシュ付き JS/CSS バンドル・Pyodide ワーカーチャンク・**Pyodide ランタイム一式（`pyodide/` 配下 約13MB）**・`index.html`・`manifest.json`・`icon.svg`・`icon.png`）をキャッシュ。これによりオンライン初回訪問（＝SW install 完了）以降は ScriptRunner 含め完全オフライン動作。
-  - プリキャッシュ一覧は **`vite.config.ts` の `precache-manifest` プラグイン**がビルド時に `dist/sw.js` へ注入（`const PRECACHE_MANIFEST = [];` を実ファイル一覧へ置換）。手書き禁止
-  - `CACHE_VERSION` も同プラグインがマニフェスト内容のハッシュへ置換（`'dev'` → 8桁ハッシュ）。デプロイ毎に新キャッシュへ切替わり旧キャッシュは activate で削除
+- **プリキャッシュ（オフライン対応の要）**: install 時に**全ビルドアセット**（ハッシュ付き JS/CSS バンドル・Pyodide ワーカーチャンク・**Pyodide ランタイム一式（`pyodide/` 配下 約13MB）**・Iosevka woff2・`index.html`・`manifest.json`・`icon.svg`・`icon.png`）をキャッシュ。これによりオンライン初回訪問（＝SW install 完了）以降は ScriptRunner 含め完全オフライン動作。
+  - **キャッシュは寿命で3本に分かれている**: `…-shell-<内容ハッシュ>`（アプリ本体 約0.7MB・毎リリース）／`…-pyodide-<pyodide の版>`（約13MB）／`…-fonts-<フォントファイル名のハッシュ>`（約3.8MB）。pyodide / fonts は版が同じ限り**リリースをまたいで同じキャッシュ名**なので、install は**中身を1件ずつ確認して欠けている物だけ取得**する（途中で殺された install の穴埋めも兼ねる）。shell も `assets/`（Vite のコンテンツハッシュ付き＝不変）は旧 shell キャッシュから**コピー**して流用する。結果、通常のリリースで実際にダウンロードされるのは `index.html` / `manifest.json` / アイコンと変わったチャンクだけ（実測：19.5MB → 数百 KB）
+  - **install は all-or-nothing のまま**（1件でも失敗すれば install 失敗＝旧版が配信継続）。オフライン保証は分割前と同一
+  - **install の最後にキャッシュを名前で開き直して全件を確認する**（`verifyCache`）。`fillCache` は1度開いた Cache オブジェクトへ put し続けるため、その間に**別ワーカーの activate がその名前を消す**と（待機中だった旧版がバッジや窓閉じで適用され、自分の知らないキャッシュを全部消す）、put は切り離されたキャッシュへ黙って成功し、install が「成功」したまま空のキャッシュで waiting → 適用後オフラインで 503、が次のリリースまで続く。確認で失敗させれば install 失敗＝60秒後の定期チェックで入れ直しになる。**この確認を外さないこと**
+  - **Pyodide のファイル名はコンテンツハッシュを含まない**（`pyodide/pyodide.asm.wasm`）。キャッシュ名から版を外すと、版上げ時に古い wasm を掴み続ける
+  - shell のハッシュは**ファイル名だけでなく中身**から取る。名前だけだと `manifest.json` やアイコンだけを変えたリリースで `sw.js` がバイト同一になり、ブラウザが更新を検知しない
+  - キャッシュ照合は全て **`ignoreVary: true`**。プリキャッシュは URL 単位のキーであり、`Vary: Origin` を返すサーバー（vite preview がそう。GitHub Pages は Accept-Encoding のみ）ではモジュールスクリプト要求（Origin ヘッダー付き）が install 時のエントリに当たらず、オンラインでは毎回取得・オフラインでは 503 になる
+  - 一覧とキャッシュ名は **`vite.config.ts` の `precache-manifest` プラグイン**（規則の本体は `scripts/precacheManifest.ts`。`tests/precacheManifest.test.ts` が振り分け・版・プレースホルダ欠落時の throw を検査）がビルド時に `dist/sw.js` へ注入（`PRECACHE_MANIFEST` / `PYODIDE_MANIFEST` / `FONT_MANIFEST` / `CACHE_VERSION` / `PYODIDE_CACHE_VERSION` / `FONT_CACHE_VERSION` / `APP_VERSION`）。手書き禁止。プレースホルダが見つからなければ**ビルドを失敗させる**（以前は黙って空のプリキャッシュを出荷しえた）
+  - activate は「自分の prefix かつ現行3本のどれでもない」キャッシュを削除する
   - 未ビルドの `vite dev` ではプレースホルダのまま（空配列／`'dev'`）。dev は base が `/` で BASE_PATH 不一致のため SW は実質無効、問題なし
-- ナビゲーション: Network-first + キャッシュフォールバック
-  - キャッシュ保存時に `request` と `BASE_PATH + 'index.html'` の両方に保存（キー不一致防止）
-- 静的アセット: Stale-While-Revalidate（プリキャッシュ済みアセットの裏での更新用。オフライン時はプリキャッシュから配信）
+- **fetch は全て cache-first**（ナビゲーションも）。OS 再起動直後のネットワークが「成功も失敗もしない」半端な状態で、network-first だと PWA の窓が数分白いままになったため。鮮度は sw.js の更新サイクルだけが担う
+  - ナビゲーションは**実行時にキャッシュしない**（`index.html` はハッシュ付きバンドルと一緒に install で原子的に入れる。新しい index と古いバンドルが組になるとオフラインで白画面）。キャッシュに無い in-scope ナビゲーションはプリキャッシュ済みの shell へフォールバック
+  - ナビゲーション以外のキャッシュミスは取得して shell キャッシュへ保存する（install 完了前の要求など）
 - `vite.config.ts` の `server.headers` / `preview.headers` でも COOP/COEP を設定
-- **SW 更新はユーザー承諾ゲート**（計測中断防止・バージョン固定）: `sw.js` の install は `skipWaiting()` を呼ばず、新 SW は **waiting に留まる**（旧バージョンが旧キャッシュのまま配信継続）。`utils/swUpdate.ts` は `window.confirm()` 承諾時のみ `SKIP_WAITING` を送信（無確認の自動適用経路は存在しない）→ activate（旧キャッシュ削除）→ `controllerchange` で無条件リロード。辞退時は waiting のまま保持され、次の明示チェックで再確認される。プロンプトのバージョン表示（`vX → vY`）は waiting ワーカーへの `GET_VERSION` メッセージで取得（500ms タイムアウト。旧ビルドの SW は非応答のためバージョン無し表示へフォールバック）。**activate 後の controllerchange で confirm してはならない**（その時点で旧キャッシュは削除済みのため、拒否すると未読込アセットの取得が壊れる）
-- **確認ウィンドウは明示チェック限定**（計測中の割り込み禁止）: `confirm()` を出せるのは **起動直後のチェック**と **Application Info の「Check for Updates」ボタン**だけ。両者は同じ `checkForAppUpdate()` を呼ぶ（挙動は完全に同一）。判定は `explicitCheckRunning` フラグ（明示チェックの `registration.update()` 実行中のみ true）で行い、`updatefound` はこのフラグが立っているときだけ prompt 対象として adopt する。**セッション中に勝手に確認ウィンドウを出す経路を追加してはならない**
-- **Connect 中は更新チェック自体を停止**: `App.tsx` が `connected` を `setUpdateChecksSuspended()` へ流し、定期チェック・明示チェックの**両方**が no-op になる（`checkForAppUpdate()` は `'suspended'` を返し、Application Info のボタンは disabled）。更新適用＝リロード＝ポート切断・計測停止のため、接続中は確認する意味がない
-- 定期 update チェック（60秒 `setInterval`）は**サイレント**: 見つかった新 SW はプロンプト無しで install → waiting に留まる（次の明示チェックがダウンロード待ちなしで提示できる）。`setInterval` は `pagehide` でクリーンアップ
-- 明示チェックの結果（`UpdateCheckResult`）は Application Info 内にテキスト表示のみ（別ウィンドウは出さない）。`registration.installing` が既に走っている場合はそれを adopt し、完了時にプロンプトする
+- **更新はヘッダーの Update バッジ**（`utils/swUpdate.ts` + `components/UpdateBadge.tsx`）。普通の PWA の「更新があります」表示と同じ形:
+  - `sw.js` の install は `skipWaiting()` を呼ばず、新 SW は **waiting に留まる**（旧版が旧キャッシュのまま配信継続）。見つけたのが起動時チェック・60秒の定期チェック・Application Info のボタン・ブラウザ自身の更新ジョブのどれであっても、install が終わった waiting ワーカーを**モジュールレベルのストア**へ載せるだけ。ヘッダーの Connect の左に `Update v<新版>` が出て、**押したときだけ** `SKIP_WAITING` → activate（旧 shell 削除）→ `controllerchange` で無条件リロード
+  - **モーダル（`window.confirm()`）は出さない**。以前は起動のたびに confirm を出していたが、(1) その間主スレッドが止まる＝ポーリングも止まる、(2) 辞退しても下記の理由で次回起動時に結局切り替わる＝「毎回聞かれるのに断っても意味が無い」だった。**確認ダイアログ型の更新経路を復活させないこと**
+  - **辞退は「今は」であって「ずっと」ではない**: ブラウザは、アプリの窓が全部閉じた時点で waiting の SW を自動で activate する（SW の仕様）。つまり**次回起動時に新版になる**。これは普通の PWA の挙動として**意図的に受け入れている**（版のピン留めはしていない）。バッジは長時間開きっぱなしのセッションを早めに切り替える手段にすぎない
+  - バッジは **接続中・ScriptRunner 実行中は描画しない**（リロード＝ポート切断／スクリプト停止）。`applyUpdate()` 自体も `checksSuspended` 中は何もしない
+  - バッジは**自分でストアを購読する**（`useSyncExternalStore`）。App に購読させると publish のたびにページ全体（チャート8枚）が再描画される — `useSystemLog` と同じ規則
+  - 版の表示（`vX → vY`）は waiting ワーカーへの `GET_VERSION` で取得（500ms タイムアウト。旧ビルドの SW は非応答のため版無しの `Update` 表示へフォールバック）。waiting ワーカーがより新しいビルドに追い越されて `redundant` になったらバッジを消す
+  - **activate 後の controllerchange で確認してはならない**（その時点で旧キャッシュは削除済みのため、拒否すると未読込アセットの取得が壊れる）
+  - **controllerchange のリロードは「この窓が忙しくない時」だけ**。忙しい＝接続処理中・接続中（`setUpdateChecksSuspended`）またはスクリプト実行中（`setUpdateScriptRunning`）。忙しい間に来たら System Log に INFO を出してリロードを保留し、**暇になった瞬間に**リロードする。controllerchange が忙しい窓に届く経路は2つ:
+    - **初回インストール完了**（activate の `clients.claim()`）。初回表示は SW を通らず COOP/COEP が無いので、このリロードが Script Runner を有効にする — 消すのではなく保留する。初回の約19.5MB はモバイル回線で数十秒〜数分かかり、その間に Connect したユーザーをいきなり切断していた。ページが最初から分離済み（`crossOriginIsolated`。vite preview など）なら初回はリロード自体を省く。「管理下だったか」は**イベントごとに更新**すること（起動時に1度だけ記録すると、初回リロードを省いたページの以後の更新が全部「初回」扱いで無視される — 実際に一度そうなった）
+    - **別の窓での Update**（activation は登録単位なので、窓ごとのバッジの `busy` では止まらない）。運用は1窓が原則なので窓間の調停はせず、この保留だけを保険にしている
+  - 新版の初回起動時は System Log に INFO で `Updated vX → vY` を1行出す（`utils/versionNotice.ts`、localStorage `last_run_version_v1` と `VITE_APP_VERSION` を**数値として比較**。初回起動・同版は出さない。exe の差し替えでも出る。**古い版に戻った場合は WARN で `Downgraded`** — 新旧2つの exe を交互に起動すると、以前はどちら向きでも `Updated` と出ていた）。ダイアログ無しで版が変わるので、「何が起きたか」をここで残す
+- **Connect 中は更新チェック自体を停止**: `App.tsx` が `connected` を `setUpdateChecksSuspended()` へ流し、定期チェック・明示チェックの**両方**が no-op になる（`checkForAppUpdate()` は `'suspended'` を返し、Application Info のボタンは disabled）。更新適用＝リロード＝ポート切断・計測停止のため、接続中は確認する意味がない。`setInterval` は `pagehide` でクリーンアップ
+- Application Info の「Check for Updates」の結果（`UpdateCheckResult`）は同パネル内のテキスト表示のみ。見つかった版の適用はヘッダーのバッジに任せる（`available` = 「ヘッダーの Update を使え」、`downloading` = 「準備ができたらヘッダーに出る」）
 
 ### Float32 内部表現
 - `DataPoint.aiRaw` / `aiPhysical` / `aiVoltage` は `Float32Array`
@@ -340,9 +359,9 @@ ScriptRunner が実行するのは Python (Pyodide) のみ。以下は言語が�
 - `ModbusSimplePlotter` は `Float32Array` 頂点バッファ（`Float64` 原点シフト後）で直接 GPU へ転送可能
 - TSV 書き出しは `Float32Array` のまま Worker へ structured clone で渡す（**転送リストを使わない** — 呼び出し側の配列はチャート表示と共有されており neuter してはならない）。`Array.from()` 変換は行わない
 
-## 検討済みの最適化と、その危険性（未実施・v7.1.0 時点）
+## 検討済みの最適化と、その危険性（v7.1.0 時点の計測。実施済みのものは見出しに明記）
 
-3件とも計測まで済ませてある。**数字と却下理由はここに書いてあるものが実測値**なので、
+いずれも計測まで済ませてある。**数字と却下理由はここに書いてあるものが実測値**なので、
 やり直す前にまず読むこと。当初案がそのまま危険だったものが2件ある。
 
 ### フォントのサブセット化（効果 −2.56MB ×3か所 / 条件付きで可）
@@ -368,7 +387,9 @@ ScriptRunner が実行するのは Python (Pyodide) のみ。以下は言語が�
      `@fontsource/iosevka` のバージョンと文字集合のハッシュが変わった時だけ再生成すること
 - 失敗時の挙動はフォールバック描画のみ。データには影響しない
 
-### Service Worker のキャッシュを「寿命」で分ける（効果 更新転送 19.5MB → 約2MB / 推奨）
+### Service Worker のキャッシュを「寿命」で分ける（実施済み）
+
+実装と現行の規則は上の「PWA / Service Worker」節を参照。ここには却下した代案だけを残す。
 
 **「緊急度で2段階プリキャッシュ」は却下した。** SW は `event.waitUntil()` の外の処理を保証せず
 （アイドルな SW は数十秒で終了させられる）、13.5MB の第2段は遅い回線で高確率に途中で殺される。
@@ -376,25 +397,19 @@ ScriptRunner が実行するのは Python (Pyodide) のみ。以下は言語が�
 `activate` が旧キャッシュを消すので**アップデートのたびに**「更新直後にオフラインへ移ると
 ScriptRunner が無い」が再発する。オフライン動作は PWA にしている理由そのものなので割に合わない。
 
-代わりに直すべきはここ: `CACHE_VERSION` は**全ファイル名のハッシュ**なので、アプリのコードを
-1行直すだけでキャッシュ名が変わり、`install` が `fetch(url, { cache: 'no-store' })` で
-**全 19.52MB を取り直す**。実際に変わったのは約 2MB だけ:
-
-| 中身 | 容量 | 変わる頻度 |
-|---|---|---|
-| Pyodide 一式 | 13.52MB | `pyodide` のピン更新時のみ |
-| Iosevka 4ウェイト | 3.96MB | fontsource 更新時のみ |
-| アプリ本体（JS/CSS/HTML/icon/manifest） | 2.04MB | 毎リリース |
-
-キャッシュを `…-shell-<contentHash>` / `…-pyodide-<VITE_PYODIDE_VERSION>` /
-`…-fonts-<fontsourceVersion>` の3本に分け、`activate` の削除規則（自分の prefix かつ現行名でないもの）を
-それぞれに適用する。**install は今まで通り all-or-nothing のままでよく、オフライン保証は完全に維持される**
-（「既に持っている物を取り直さない」だけ）。
-
-- **Pyodide のファイル名はコンテンツハッシュを含まない**（`pyodide/pyodide.asm.wasm`）。
-  キャッシュ名に必ず Pyodide バージョンを入れること。外すと版上げ時に古い wasm を掴み続ける
 - なお SW 登録は `window.addEventListener('load')` なので、**install の 19.5MB は初回描画を
   ブロックしていない**。ここを「初回表示が遅い」と誤診しないこと
+
+### PWA ライブラリ（vite-plugin-pwa / Workbox）への移行（検討して見送り・v7.3.7 時点）
+
+ファイル単位の差分更新は Workbox の主な利点だが、上の3分割＋不変アセットの流用で同等になった。
+残る固有要件はどれもライブラリの外に残る: **全レスポンスへの COOP/COEP 注入**（GitHub Pages は
+ヘッダーを設定できない。`generateSW` にはプリキャッシュ配信へ書き換えを差し込む口が無く、結局
+`injectManifest` で SW を自前で書くことになる）、**接続中の更新停止とバッジ**（`registerType: 'prompt'`
+でも表示部品は自分で書く）、launcher 形態での SW 登録解除。加えて既定の
+`maximumFileSizeToCacheInBytes`（2MiB）を `pyodide.asm.wasm` が超え、Workbox 本体は 2024 年の移管後
+更新が細く、vite-pwa 側は Workbox を fork した新パッケージへの移行を予告している。
+得るものが小さく、近いうちに再移行が要る見込みが高いので見送った。
 
 ### チャートの遅延ロード（旧 Plotly 時代に検討し却下 — PWA 動作保証を優先）
 
@@ -451,7 +466,7 @@ ScriptRunner が無い」が再発する。オフライン動作は PWA にし�
 - **間引き・描画の計算を主スレッドで重くしないこと。** 本アプリはデータロガーであり Modbus ポーリングも主スレッドで回るため、**描画側の負荷はポーリング周期のジッタ＝計測品質の劣化に直結する**。取り込み時の間引きは O(1)/点 を維持し、再描画時の走査が数 ms を超えるなら Worker へ移すこと（`tsvWriterWorker` / `pyodideWorker` に前例あり）
 - **`renderBackend`（Application Info の「Chart Renderer」行。チャート毎の GPU/CPU バッジは利用者が行動できる情報ではないため撤去）**は、`ModbusSimplePlotter` が実際に使用しているパス（ハードウェア `WebGL2` = `GPU`、ソフトウェア 3D 回避やコンテキスト失敗/ロスト時の `Canvas2D` フォールバック = `CPU`）を反映する。`App.tsx` は `accel === 'CPU'` のとき再描画最小間隔を `CHART_REDRAW_INTERVAL_CONSTRAINED_MS`(500ms) へ自動で落とす
 - **ビルドチャンク分割**（`vite.config.ts`）: 依存パッケージを `vendor` / React を `react-vendor` チャンクへ分離（PWA キャッシュ効率のため）。`build.target` は `es2022`（モダンブラウザ限定のため down-level 不要）
-- **プリキャッシュ注入**（`vite.config.ts` の `precache-manifest` プラグイン）: ビルド時に `dist` の全アセットを走査し `dist/sw.js` の `PRECACHE_MANIFEST` / `CACHE_VERSION` / `APP_VERSION` を置換。`sw.js` 側のプレースホルダ（`const PRECACHE_MANIFEST = [];` / `const CACHE_VERSION = 'dev';` / `const APP_VERSION = '';`）の文字列を変更するとマッチしなくなり**オフライン動作や更新プロンプトのバージョン表示が壊れる**ため注意。アセット追加時は手書き不要（自動で含まれる）
+- **プリキャッシュ注入**（`vite.config.ts` の `precache-manifest` プラグイン）: ビルド時に `dist` の全アセットを走査し、shell / pyodide / fonts の3群に分けて `dist/sw.js` の `*_MANIFEST` / `*_CACHE_VERSION` / `CACHE_VERSION` / `APP_VERSION` を置換（詳細は「PWA / Service Worker」節）。`sw.js` 側のプレースホルダ（`const PRECACHE_MANIFEST = [];` / `const CACHE_VERSION = 'dev';` 等）の文字列を変更すると**ビルドが失敗する**（黙って空のプリキャッシュを出荷しないよう、プラグインが不一致で throw する）。アセット追加時は手書き不要（自動で含まれる。`pyodide/` 配下と `.woff2` はそれぞれ専用キャッシュへ振り分けられる）
 - **`base` はコマンド分岐**（`vite.config.ts`）: `build` / `preview` は `/modbus_simple_logger/`（GitHub Pages）、`dev` は `/`（sub-path HMR/manifest の不具合回避）。`index.html` の `manifest.json` / `icon.svg` / `icon.png` と `manifest.json` 内の `start_url`/`scope`/`icons` は **base 相対**で記述すること（subdir 直書き禁止）。SW 登録は `import.meta.env.BASE_URL` 経由で base 追従
 - **依存ライブラリのバージョン表示は自動生成**（`vite.config.ts` の `DEP_VERSIONS` → `VITE_DEP_VERSIONS`）: `package.json` の `dependencies`/`devDependencies` 全件について **`node_modules/<name>/package.json` の実インストール版**を JSON で注入する（`^19.2.8` のようなレンジではなく実際にバンドルされた版が出る）。`AppInfoPanel.tsx` の `LIBRARIES` は**表示名・パッケージ名・ライセンスのみ**を持ち、バージョンを直書きしないこと。ライブラリ追加時は 1 行足すだけでよく、バージョン更新時の同期作業は不要
 - **Prism のグラマーは必要な分だけ個別 import すること**（`utils/prism.ts`、現在は `prism-python` のみ。`prismjs/components/` 一括は ~300 言語がバンドル・プリキャッシュ・exe に載る）。グラマーによっては他のグラマーへの依存があり、import 順を誤ると**モジュール評価時に throw してアプリ全体が起動しなくなる**ことがある（エディタだけの問題では済まない）。**言語を増やす際は依存する他のグラマーが無いか確認すること**。自動ハイライト（DOMContentLoaded 時の全文書走査）は `utils/prismManual.ts` の副作用で無効化しており、これは ES import の巻き上げのため別モジュールでなければならない

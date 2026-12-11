@@ -94,7 +94,7 @@ import {
   reportError,
   SOURCE,
 } from './utils/systemLog';
-import { setUpdateChecksSuspended } from './utils/swUpdate';
+import { setUpdateChecksSuspended, setUpdateScriptRunning } from './utils/swUpdate';
 import { runAtPriority } from './utils/taskPriority';
 import { useRenderBackend } from './utils/renderBackend';
 import {
@@ -102,6 +102,7 @@ import {
   setBackgroundInterval,
   setBackgroundTimeout,
 } from './utils/backgroundTimer';
+import { UpdateBadge } from './components/UpdateBadge';
 import { ChartPanel } from './components/ChartPanel';
 import { CalibrationPanel } from './components/CalibrationPanel';
 import { CollapseButton } from './components/CollapseButton';
@@ -129,23 +130,15 @@ import { useChartAxes } from './hooks/useChartAxes';
 import { useScriptRunner } from './hooks/useScriptRunner';
 import { useKeepAwake } from './hooks/useKeepAwake';
 import { useUnloadGuard } from './hooks/useUnloadGuard';
-import { webUsbSerial } from './modbus/webusbSerial';
+import { isDisconnectOf, selectTransport } from './modbus/transport';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 
-function isMobileDevice(): boolean {
-  const userAgent = navigator.userAgent.toLowerCase();
-  const mobileKeywords = ['android', 'webos', 'iphone', 'ipad', 'ipod', 'blackberry', 'windows phone', 'mobile'];
-  const isMobileUA = mobileKeywords.some(keyword => userAgent.includes(keyword));
-  const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-  const isSmallScreen = window.innerWidth <= 768;
-  return isMobileUA || (isTouchDevice && isSmallScreen);
-}
-
-const shouldUsePolyfill = isMobileDevice() || !('serial' in navigator);
-const serial: Serial = shouldUsePolyfill ? webUsbSerial as unknown as Serial : navigator.serial;
+// Chosen once at load, by capability and OS (see modbus/transport.ts).
+const transport = selectTransport(navigator);
+const serial = transport.serial;
 
 // GP8403 full scale. AO state is held in millivolts, so this is both the write
 // clamp and the 100% mark of the AO card's level meter — one constant, so the
@@ -1870,11 +1863,12 @@ function App() {
   const handleConnect = async () => {
     if (connectInProgressRef.current || disconnectInProgressRef.current) return;
     connectInProgressRef.current = true;
-    // Suspend update prompts for the connect itself, not only once `connected`
-    // commits: an update that finishes installing while the port picker and the
-    // AO sync are in flight would otherwise pop a blocking confirm() the moment
-    // the session starts. The [connected] effect takes over after success; the
-    // finally below lifts it if the connect did not happen.
+    // Suspend update checks — and defer any update/first-install reload — for
+    // the connect itself, not only once `connected` commits: a controller
+    // change while the port picker and the AO sync are in flight would
+    // otherwise reload the page out from under the session it is starting.
+    // The [connected] effect takes over after success; the finally below lifts
+    // it if the connect did not happen.
     setUpdateChecksSuspended(true);
     console.info('[App] handleConnect start', {
       slaveId,
@@ -1905,7 +1899,7 @@ function App() {
         slaveId,
         serialSettings,
         serial,
-        shouldUsePolyfill,
+        transport.usesWebUsb,
       );
       pendingClient = client;
       await client.connect();
@@ -2083,10 +2077,8 @@ function App() {
 
     if (typeof serial.addEventListener === 'function') {
       const onSerialDisconnect = (event: Event) => {
-        const disconnectedPort = (event as { port?: SerialPort }).port;
-        const connectedPort = clientRef.current?.getPort();
-        if (!connectedPort) return;
-        if (disconnectedPort && disconnectedPort !== connectedPort) return;
+        // Only the active port's unplug ends the run (see isDisconnectOf).
+        if (!isDisconnectOf(event, serial, clientRef.current?.getPort())) return;
         console.warn('[App] Web Serial disconnect event received for active port');
         logSystem('WARN', SOURCE.link, 'Physical cable disconnect event received from Web Serial API');
         void handleDisconnect();
@@ -2136,6 +2128,13 @@ function App() {
   // Applying a PWA update reloads the page, which would drop the port and stop
   // the measurement — so no update check runs at all while a device is
   // connected (neither the periodic background one nor the App Info button).
+  // A running script is killed by a reload just the same: an update that lands
+  // here mid-run (first install finishing, Update pressed in another window)
+  // waits until it stops — see utils/swUpdate.ts.
+  useEffect(() => {
+    setUpdateScriptRunning(scriptRunner.scriptRunning);
+  }, [scriptRunner.scriptRunning]);
+
   useEffect(() => {
     setUpdateChecksSuspended(connected);
   }, [connected]);
@@ -2319,7 +2318,7 @@ function App() {
         },
         () => createTsvMetaHeader({
           appVersion: `v${import.meta.env.VITE_APP_VERSION ?? 'unknown'}`,
-          info: collectTsvInfoLines(clientHintsRef.current, shouldUsePolyfill ? 'WebUSB' : 'WebSerial'),
+          info: collectTsvInfoLines(clientHintsRef.current, transport.name),
           aiCalibration: aiCalibrationRef.current,
           aiLabels: aiFreeLabels,
           aoLabels: aoFreeLabels,
@@ -2511,6 +2510,9 @@ function App() {
                 becomes the only item on its own line and would otherwise sit at
                 the left edge, away from the window controls it belongs with. */}
             <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+              {/* A downloaded new version. Only ever shown disconnected, so
+                  it takes no header width during a run. */}
+              <UpdateBadge busy={connected || scriptRunner.scriptRunning} />
               {/* Connect is a button; Disconnect is a swipe. They are not
                       the same kind of action: connecting is recoverable by
                       clicking again, while disconnecting mid-run drops the link
