@@ -5,8 +5,11 @@
 // truth for the Pyodide version (AppInfoPanel displays it via
 // VITE_PYODIDE_VERSION).
 import {
+  ACTIVE_RUN_NONE,
   INTERRUPT_NONE,
   INTERRUPT_PENDING,
+  sideEffectOrigin,
+  type SideEffectOrigin,
   type ScriptWorkerRequest,
   type ScriptWorkerResponse,
 } from './utils/scriptWorkerProtocol';
@@ -30,8 +33,13 @@ type PyodideLike = {
 // that is parked in `await asyncio.sleep(...)`. Cancelling the task injects a
 // CancelledError directly at the current `await`, stopping async while/for
 // loops immediately without requiring any special notation in the script.
+//
+// Both ways in call _mark_stop_landed() at the point the exception is raised in
+// the script's own task: SetAo() before it is a leftover of the stopped loop and
+// is dropped, SetAo() after it is the script's cleanup and is applied.
 const RUNNER_SETUP = `
 import asyncio
+import signal
 from pyodide.code import eval_code_async
 
 class _ScriptRunner:
@@ -49,9 +57,24 @@ async def _runner_run(code):
     finally:
         _ScriptRunner.task = None
 
+def _runner_on_interrupt(signum, frame):
+    # An interrupt can also be raised in the event loop's own code, between two
+    # steps of the script. That one never reaches the script; the task.cancel()
+    # that follows it does.
+    try:
+        in_script = _ScriptRunner.task is not None and asyncio.current_task() is _ScriptRunner.task
+    except RuntimeError:
+        in_script = False
+    if in_script:
+        _mark_stop_landed()
+    raise KeyboardInterrupt
+
+signal.signal(signal.SIGINT, _runner_on_interrupt)
+
 def _runner_stop():
     task = _ScriptRunner.task
     if task is not None and not task.done():
+        _mark_stop_landed()
         task.cancel()
         return True
     return False
@@ -63,6 +86,10 @@ let initPromise: Promise<void> | null = null;
 // thread sends `init` only once, when it creates the worker.
 let initArgs: Extract<ScriptWorkerRequest, { type: 'init' }> | null = null;
 let running = false;
+/** The run whose code is executing here, stamped on every side effect it asks for. */
+let executingRunId = ACTIVE_RUN_NONE;
+/** True once this run's Stop has been raised inside the script (see RUNNER_SETUP). */
+let stopLanded = false;
 /** Shared with the main thread: the run it currently wants (ACTIVE_RUN_NONE after Stop). */
 let activeRun: Int32Array | null = null;
 let aiRawShare: Float32Array | null = null;
@@ -81,6 +108,14 @@ let runStartedAt = performance.now();
 const postWorkerMessage = (message: ScriptWorkerResponse) => {
   self.postMessage(message);
 };
+
+/** Stamp for a side effect the script is making now; null means it must not be sent. */
+const currentOrigin = (): SideEffectOrigin | null =>
+  sideEffectOrigin(
+    executingRunId,
+    activeRun ? Atomics.load(activeRun, 0) : ACTIVE_RUN_NONE,
+    stopLanded,
+  );
 
 const readAiValue = (buffer: Float32Array | null, ch: number): number => {
   if (!buffer) return 0;
@@ -151,6 +186,9 @@ const initializePyodide = async (rawSab: SharedArrayBuffer, phySab: SharedArrayB
   pyodide.setStdout({ batched: (text) => postOutput('stdout', text) });
   pyodide.setStderr({ batched: (text) => postOutput('stderr', text) });
 
+  pyodide.globals.set('_mark_stop_landed', () => {
+    stopLanded = true;
+  });
   pyodide.runPython(RUNNER_SETUP);
 
   // PascalCase, not Python's usual snake_case.
@@ -172,14 +210,16 @@ const initializePyodide = async (rawSab: SharedArrayBuffer, phySab: SharedArrayB
   // the previous value until the main thread has applied and mirrored it.
   registerApi('GetAo', (ch: number) => readAiValue(aoShare, Number(ch)));
   registerApi('SetAo', (ch: number, data: number) => {
-    postWorkerMessage({ type: 'set_ao', ch: Number(ch), data: Number(data) });
+    const origin = currentOrigin();
+    if (origin) postWorkerMessage({ type: 'set_ao', ch: Number(ch), data: Number(data), ...origin });
   });
   // Tare AI channel `ch`: the main thread adjusts offset c so the current
   // physical reading becomes 0 (a and b unchanged). Applied asynchronously,
   // like SetAo — GetAiPhy() reflects it once the main thread has updated
   // the calibration and the next poll refreshes the share.
   registerApi('SetAiTare', (ch: number) => {
-    postWorkerMessage({ type: 'set_ai_tare', ch: Number(ch) });
+    const origin = currentOrigin();
+    if (origin) postWorkerMessage({ type: 'set_ai_tare', ch: Number(ch), ...origin });
   });
   registerApi('GetParam', (ch: number) => readAiValue(paramShare, Number(ch)));
   registerApi('SetParam', (ch: number, data: number) => {
@@ -189,7 +229,8 @@ const initializePyodide = async (rawSab: SharedArrayBuffer, phySab: SharedArrayB
   // edit), not the SAB, so it goes over the same postMessage path as SetAo /
   // SetAiTare rather than a direct write.
   registerApi('SetParamLabel', (ch: number, text: string) => {
-    postWorkerMessage({ type: 'set_param_label', ch: Number(ch), text: String(text) });
+    const origin = currentOrigin();
+    if (origin) postWorkerMessage({ type: 'set_param_label', ch: Number(ch), text: String(text), ...origin });
   });
   // Monotonic seconds since this worker started, so it has no midnight
   // discontinuity — the one a multi-day consolidation stage would otherwise
@@ -300,6 +341,8 @@ self.onmessage = async (event: MessageEvent<ScriptWorkerRequest>) => {
       }
 
       running = true;
+      executingRunId = runId;
+      stopLanded = false;
       runStartedAt = performance.now();
       postWorkerMessage({ type: 'status', message: 'Running' });
       pyodide.globals.set('__user_code__', message.code);
@@ -333,6 +376,7 @@ self.onmessage = async (event: MessageEvent<ScriptWorkerRequest>) => {
     } finally {
       if (claimed) {
         running = false;
+        executingRunId = ACTIVE_RUN_NONE;
         if (interruptBuffer) interruptBuffer[0] = INTERRUPT_NONE;
       }
     }

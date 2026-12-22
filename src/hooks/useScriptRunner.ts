@@ -20,6 +20,7 @@ import {
   ACTIVE_RUN_NONE,
   INTERRUPT_NONE,
   INTERRUPT_PENDING,
+  acceptsSideEffect,
   type ScriptWorkerRequest,
   type ScriptWorkerResponse,
 } from '../utils/scriptWorkerProtocol';
@@ -241,12 +242,14 @@ export function useScriptRunner(
       runId !== undefined && runId === scriptRunRef.current.runId && scriptExecutingRef.current;
     worker.onmessage = (event: MessageEvent<ScriptWorkerResponse>) => {
       const message = event.data;
+      // Side effects still queued from before a Stop, or from an earlier run,
+      // are dropped; a stopped script's own cleanup is not.
       if (message.type === 'set_ao') {
-        setAo(message.ch, message.data);
+        if (acceptsSideEffect(message, scriptRunRef.current)) setAo(message.ch, message.data);
       } else if (message.type === 'set_ai_tare') {
-        onAiCalibTare(message.ch);
+        if (acceptsSideEffect(message, scriptRunRef.current)) onAiCalibTare(message.ch);
       } else if (message.type === 'set_param_label') {
-        setParamLabel(message.ch, message.text);
+        if (acceptsSideEffect(message, scriptRunRef.current)) setParamLabel(message.ch, message.text);
       } else if (message.type === 'status') {
         setScriptRunnerStatus(message.message);
       } else if (message.type === 'output') {
