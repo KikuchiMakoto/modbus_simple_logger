@@ -52,11 +52,23 @@ export type ScriptWorkerResponse =
    * `runId` is absent only for a failure outside any run (worker init).
    */
   | { type: 'error'; runId?: number; message: string; traceback?: string }
+  // Side effects name their run too, and pass through acceptsSideEffect().
   /** Volts. Routed through the main thread's AO write path, never direct. */
-  | { type: 'set_ao'; ch: number; data: number }
-  | { type: 'set_ai_tare'; ch: number }
+  | ({ type: 'set_ao'; ch: number; data: number } & SideEffectOrigin)
+  | ({ type: 'set_ai_tare'; ch: number } & SideEffectOrigin)
   /** Free-text label for a Param channel, persisted like a UI edit. Empty text clears it. */
-  | { type: 'set_param_label'; ch: number; text: string };
+  | ({ type: 'set_param_label'; ch: number; text: string } & SideEffectOrigin);
+
+/** Where a side effect came from. Stamped by the worker at the moment of the call. */
+export type SideEffectOrigin = {
+  runId: number;
+  /**
+   * The script made this call AFTER Stop had reached it, i.e. from a `finally`
+   * or an `except` on its way out: `finally: SetAo(0, 0)` is how a script
+   * leaves the rig safe, so it has to survive the Stop that caused it.
+   */
+  cleanup: boolean;
+};
 
 /**
  * Interrupt buffer states. One byte, shared, polled by the runtime.
@@ -78,3 +90,39 @@ export const INTERRUPT_PENDING = 2;
  * message has been dispatched yet (it can still be queued behind the boot).
  */
 export const ACTIVE_RUN_NONE = 0;
+
+/**
+ * Worker side: how to stamp a side effect `runId` is making right now, or null
+ * to drop it here.
+ *
+ * Between the Stop press and the exception reaching the script, whatever the
+ * script does is still the loop it was asked to leave, not cleanup.
+ * `stopLanded` is set by the runtime at the moment the exception is raised.
+ * The interrupt byte cannot stand in for it: Pyodide clears the byte first and
+ * raises a few bytecodes later, which is room for one more SetAo().
+ */
+export const sideEffectOrigin = (
+  runId: number,
+  activeRunId: number,
+  stopLanded: boolean,
+): SideEffectOrigin | null => {
+  if (runId === ACTIVE_RUN_NONE) return null;
+  if (activeRunId === runId) return { runId, cleanup: false };
+  return stopLanded ? { runId, cleanup: true } : null;
+};
+
+/**
+ * Main side: whether a side effect arriving now may still be applied.
+ *
+ * The worker's own check cannot be enough: a script that calls SetAo() in a
+ * burst leaves a queue of messages that were legitimate when posted, and Stop
+ * is handled ahead of them. Applied afterwards they would overwrite the output
+ * at (or set by hand since) the Stop, or leak into the next run.
+ */
+export const acceptsSideEffect = (
+  origin: SideEffectOrigin,
+  current: { runId: number; outcome: string },
+): boolean => {
+  if (origin.runId !== current.runId) return false;
+  return current.outcome === 'running' || (current.outcome === 'stopped' && origin.cleanup);
+};
