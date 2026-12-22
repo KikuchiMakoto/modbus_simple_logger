@@ -6,6 +6,11 @@ v7 以降のバージョン番号は Linux kernel stable version の数字に追
 
 ## 7.x
 
+- **v7.3.10 (2026-12-22)**
+  - Script Runner: Stop の後に、停止前のスクリプトが出した `SetAo` が遅れて反映される問題を修正。待ち時間なしで `SetAo` を連発するスクリプトで、停止後に出力が変わる、または直後の再実行に前回の指令が混ざることがあった。`SetAiTare` / `SetParamLabel` も同様に修正。
+  - `try … finally: SetAo(…)` のような、停止時の後始末として出す指令は従来どおり反映される。
+  - 実物の Pyodide Worker を使う Stop / 再実行のテストを追加。
+  - 依存パッケージを更新（TypeScript 7.1.2 / Vite 8.4.5 / Radix UI / react-rnd 10.5.6 / Iosevka 5.3.1 ほか）。
 - **v7.3.8 (2026-12-11)**
   - PWA の更新確認を起動時の `confirm()` ダイアログから、ヘッダーの「Update vX」バッジへ変更（押したときだけ適用。接続中・スクリプト実行中は非表示）。接続中・実行中に届いたリロードは暇になるまで保留。
   - Service Worker のプリキャッシュを shell / pyodide / fonts の 3 キャッシュに分割し、通常リリースで再ダウンロードされる量を約 19.5MB から数百 KB に削減。
